@@ -1,0 +1,1234 @@
+<title>Premium Desk</title>
+<style>
+:root{--ground:#F4F6F8;--surface:#FFF;--sunk:#EAEEF2;--ink:#121820;--slate:#56626F;--muted:#7A8793;
+--hairline:#D3DBE3;--accent:#0C6C6E;--bar:#A9C3C6;--bull:#14764B;--bear:#A93A2B;--amber:#8A6512;--focus:#0C6C6E;
+--s1:#2a78d6;--s2:#eb6834;--s3:#898781;--crit:#d03b3b;--crit-ink:#FFFFFF;--warn:#fab219;--warn-ink:#121820;--good:#0ca30c;--good-ink:#FFFFFF;--band:rgba(12,108,110,.10);}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+--ground:#0E1319;--surface:#161D25;--sunk:#1D262F;--ink:#E4EAF0;--slate:#94A2B1;--muted:#7F8C99;
+--hairline:#2B353F;--accent:#4FC0BE;--bar:#3C5257;--bull:#49BC85;--bear:#E3806E;--amber:#D3A43E;--focus:#4FC0BE;
+--s1:#3987e5;--s2:#d95926;--s3:#898781;--crit:#e05252;--crit-ink:#FFFFFF;--warn:#fab219;--warn-ink:#121820;--good:#0ca30c;--good-ink:#FFFFFF;--band:rgba(79,192,190,.14);}}
+:root[data-theme="dark"]{
+--ground:#0E1319;--surface:#161D25;--sunk:#1D262F;--ink:#E4EAF0;--slate:#94A2B1;--muted:#7F8C99;
+--hairline:#2B353F;--accent:#4FC0BE;--bar:#3C5257;--bull:#49BC85;--bear:#E3806E;--amber:#D3A43E;--focus:#4FC0BE;
+--s1:#3987e5;--s2:#d95926;--s3:#898781;--crit:#e05252;--crit-ink:#FFFFFF;--warn:#fab219;--warn-ink:#121820;--good:#0ca30c;--good-ink:#FFFFFF;--band:rgba(79,192,190,.14);}
+*{box-sizing:border-box;}
+body{margin:0;background:var(--ground);color:var(--ink);
+font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+padding-block:24px 64px;padding-left:20px;padding-right:20px;}
+.wrap{max-width:1240px;margin:0 auto;display:flex;flex-direction:column;gap:26px;}
+h1{font-size:1.5rem;margin:0;letter-spacing:-.02em;}
+h2{font-size:1.02rem;margin:0;letter-spacing:-.01em;}
+h3{font-size:.78rem;margin:0;color:var(--slate);text-transform:uppercase;letter-spacing:.06em;font-weight:600;}
+.mono{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-variant-numeric:tabular-nums;}
+.sub{color:var(--slate);font-size:.84rem;margin:5px 0 0;}
+.thesis{color:var(--slate);font-size:.9rem;max-width:84ch;margin:8px 0 0;}
+header{border-bottom:1px solid var(--hairline);padding-bottom:16px;}
+header .meta{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:.8rem;color:var(--slate);margin-top:8px;}
+section{display:flex;flex-direction:column;gap:12px;}
+.sechead{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 16px;}
+.sechead .sub{margin:0;}
+.evidence{font-size:.78rem;color:var(--slate);border-left:2px solid var(--bar);padding:2px 0 2px 10px;max-width:110ch;margin:0;}
+.panel,.card{background:var(--surface);border:1px solid var(--hairline);border-radius:6px;padding:12px 14px;min-width:0;}
+.card{display:flex;flex-direction:column;gap:8px;}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;}
+.tile{background:var(--surface);border:1px solid var(--hairline);border-radius:6px;padding:10px 12px;display:flex;flex-direction:column;gap:2px;min-width:0;}
+.tile .lab{font-size:.74rem;color:var(--slate);}
+.tile .val{font-size:1.35rem;font-weight:600;letter-spacing:-.01em;line-height:1.15;}
+.tile.hero .val{font-size:2.4rem;letter-spacing:-.03em;}
+.tile .ctx{font-size:.76rem;color:var(--slate);}
+.tile.stale .lab::after{content:" · stale";color:var(--amber);}
+.minitiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:6px;margin:4px 0;}
+.minitiles .tile{padding:6px 8px;background:var(--sunk);border-color:transparent;}
+.minitiles .tile .val{font-size:.98rem;font-family:ui-monospace,"SF Mono",Menlo,monospace;}
+.minitiles .tile .lab{font-size:.68rem;text-transform:uppercase;letter-spacing:.04em;}
+.minitiles .tile .ctx{font-size:.7rem;}
+.minitiles .tile.good{box-shadow:inset 0 0 0 1px var(--bull);} .minitiles .tile.bad{box-shadow:inset 0 0 0 1px var(--bear);}
+tr.sel td{background:var(--band);}
+
+.grid2{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:14px;}
+.plays{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;}
+@media (max-width:900px){.grid2{grid-template-columns:1fr;}}
+.play{cursor:pointer;}
+.play:hover{border-color:var(--accent);}
+.play[aria-selected="true"]{box-shadow:inset 0 0 0 2px var(--accent);}
+.play .head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;}
+.play .score{margin-left:auto;font-size:1.6rem;font-weight:700;letter-spacing:-.02em;}
+.play .score small{font-size:.7rem;font-weight:500;color:var(--slate);margin-left:4px;}
+.play .setup{font-size:.92rem;}
+.play .line{font-size:.8rem;color:var(--slate);}
+.play .line b{color:var(--ink);font-weight:600;font-family:ui-monospace,"SF Mono",Menlo,monospace;}
+.line.since{padding-top:2px;}
+b.good{color:var(--bull)!important;} b.bad{color:var(--bear)!important;}
+td .flag{font-size:.72rem;}
+.tk{font-size:1.35rem;font-weight:700;letter-spacing:-.02em;font-family:ui-monospace,"SF Mono",Menlo,monospace;}
+.dir{font-size:.72rem;font-weight:700;letter-spacing:.04em;border-radius:3px;padding:1px 6px;}
+.dir.BULL{color:var(--bull);background:var(--sunk);} .dir.BEAR{color:var(--bear);background:var(--sunk);}
+.chart-host{position:relative;}
+svg.chart{width:100%;height:auto;display:block;overflow:visible;}
+svg .grid{stroke:var(--hairline);stroke-width:1;}
+svg .tick{fill:var(--muted);font-size:11px;font-family:ui-monospace,"SF Mono",Menlo,monospace;}
+svg .lbl{fill:var(--slate);font-size:11px;}
+svg .lbl.strong{fill:var(--ink);font-weight:600;}
+svg .s1{stroke:var(--s1);} svg .s2{stroke:var(--s2);} svg .s3{stroke:var(--s3);}
+svg .line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round;}
+svg .line.thin{stroke-width:1.5;}
+svg .xhair{stroke:var(--slate);stroke-width:1;pointer-events:none;}
+svg .dot{stroke:var(--surface);stroke-width:2;}
+svg .bin{fill:var(--bar);} svg .bin.poc{fill:var(--accent);} svg .bin.hot{fill:var(--accent);opacity:.75;}
+svg .va{fill:var(--band);}
+svg .px{stroke:var(--ink);stroke-width:1.5;}
+svg .k{stroke:var(--bear);stroke-width:1.2;}
+svg .stop{stroke:var(--crit);stroke-width:1.5;}
+svg .target{stroke:var(--good);stroke-width:1.5;}
+svg .comp{stroke:var(--s1);stroke-width:1.2;}
+svg .prior{stroke:var(--s2);stroke-width:1.2;}
+svg .naked{stroke:var(--slate);stroke-width:1;}
+svg .dev{stroke:var(--amber);stroke-width:1.2;}
+svg .sigma{stroke:var(--slate);stroke-width:1;}
+svg .hit{fill:transparent;}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.78rem;color:var(--slate);margin-top:6px;align-items:center;}
+.legend .key{display:inline-block;width:16px;height:0;border-top:2px solid;vertical-align:middle;margin-right:6px;}
+.legend .sw{display:inline-block;width:12px;height:10px;vertical-align:-1px;margin-right:6px;border-radius:2px;}
+.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--hairline);border-radius:4px;
+padding:6px 8px;font-size:.78rem;box-shadow:0 2px 10px rgba(0,0,0,.08);z-index:5;min-width:120px;transform:translate(-50%,-110%);white-space:nowrap;}
+.tip[hidden]{display:none;}
+.tip b{font-weight:600;color:var(--ink);} .tip .r{display:flex;justify-content:space-between;gap:12px;color:var(--slate);}
+.tip .r b{font-family:ui-monospace,"SF Mono",Menlo,monospace;}
+.controls{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:.8rem;color:var(--slate);}
+.controls label{display:inline-flex;align-items:center;gap:6px;}
+select,button.tbl{font:inherit;font-size:.8rem;color:var(--ink);background:var(--surface);border:1px solid var(--hairline);border-radius:4px;padding:3px 8px;}
+.chip{font:inherit;font-size:.78rem;border:1px solid var(--hairline);background:var(--surface);color:var(--ink);border-radius:999px;padding:2px 10px;cursor:pointer;}
+.chip[aria-pressed="true"]{background:var(--accent);color:#fff;border-color:var(--accent);}
+button:focus-visible,tr:focus-visible,select:focus-visible,.play:focus-visible{outline:2px solid var(--focus);outline-offset:2px;}
+.tablewrap{overflow-x:auto;background:var(--surface);border:1px solid var(--hairline);border-radius:6px;}
+table{border-collapse:collapse;width:100%;font-size:.8rem;}
+th{position:sticky;top:0;background:var(--surface);text-align:left;font-weight:600;color:var(--slate);font-size:.7rem;
+text-transform:uppercase;letter-spacing:.04em;padding:7px 6px;border-bottom:1px solid var(--hairline);white-space:nowrap;}
+td{padding:5px 6px;border-bottom:1px solid var(--hairline);white-space:nowrap;vertical-align:middle;}
+td.n{text-align:right;font-family:ui-monospace,"SF Mono",Menlo,monospace;font-variant-numeric:tabular-nums;}
+th.n{text-align:right;}
+tbody tr{cursor:pointer;}
+tbody tr:hover{background:var(--sunk);}
+tbody tr[aria-selected="true"]{background:var(--band);box-shadow:inset 3px 0 0 var(--accent);}
+tbody tr.expired td{color:var(--muted);}
+.tick-t{font-weight:600;font-family:ui-monospace,"SF Mono",Menlo,monospace;}
+.iso{color:var(--accent);font-weight:700;} .typ{color:var(--slate);}
+.pill{display:inline-flex;align-items:center;gap:4px;font-size:.7rem;font-weight:600;border-radius:999px;padding:1px 8px;white-space:nowrap;}
+.pill.crit{background:var(--crit);color:var(--crit-ink);}
+.pill.warn{background:var(--warn);color:var(--warn-ink);}
+.pill.good{background:var(--good);color:var(--good-ink);}
+.pill.note{background:var(--sunk);color:var(--slate);font-weight:500;}
+.pill.acc{background:var(--accent);color:#fff;}
+.meter{display:inline-flex;align-items:center;gap:6px;}
+.meter .track{width:48px;height:6px;background:var(--sunk);border-radius:3px;overflow:hidden;}
+.meter .fill{height:100%;background:var(--accent);}
+.meter.wide .track{width:120px;}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;font-size:.84rem;align-items:baseline;margin:0;}
+.kv dt{color:var(--slate);} .kv dd{margin:0;font-family:ui-monospace,"SF Mono",Menlo,monospace;font-variant-numeric:tabular-nums;}
+.kv dd.t{font-family:inherit;}
+.namehead{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 18px;}
+.printlist{display:flex;flex-wrap:wrap;gap:6px;}
+.printlist button{font:inherit;font-size:.76rem;border:1px solid var(--hairline);background:var(--surface);color:var(--ink);border-radius:4px;padding:3px 8px;cursor:pointer;font-family:ui-monospace,"SF Mono",Menlo,monospace;}
+.printlist button[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);}
+.levels{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:.8rem;}
+.levels span{color:var(--slate);} .levels b{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-weight:600;}
+.checks{list-style:none;margin:0;padding:0;font-size:.82rem;display:flex;flex-direction:column;gap:2px;}
+.checks li::before{content:"✗ ";color:var(--bear);font-weight:700;}
+.checks li.ok::before{content:"✓ ";color:var(--bull);}
+.lots{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;}
+.empty{color:var(--slate);font-size:.86rem;}
+.foot{font-size:.8rem;color:var(--slate);display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--hairline);padding-top:16px;}
+.foot ul{margin:0;padding-left:18px;}
+.flag{font-size:.78rem;color:var(--slate);}
+.flag.red{color:var(--bear);}
+.hidden-table{margin-top:8px;}
+.stamps{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;}
+.banner{margin-top:10px;padding:8px 12px;border-radius:6px;background:var(--warn);color:var(--warn-ink);font-size:.86rem;font-weight:600;}
+.banner code{font-weight:700;font-family:ui-monospace,"SF Mono",Menlo,monospace;}
+.stamp{font-size:.72rem;border:1px solid var(--hairline);border-radius:999px;padding:1px 9px;color:var(--slate);background:var(--surface);}
+.stamp b{color:var(--ink);font-weight:600;font-family:ui-monospace,"SF Mono",Menlo,monospace;}
+.stamp.live{border-color:var(--accent);color:var(--accent);}
+.stamp.stale{border-color:var(--amber);color:var(--amber);}
+table.mini{font-size:.76rem;} table.mini th,table.mini td{padding:3px 6px;}
+table.deriv{table-layout:fixed;}
+table.deriv td,table.deriv th{white-space:normal;overflow-wrap:anywhere;border-bottom:none;}
+table.deriv td:nth-child(n+2),table.deriv th:nth-child(n+2){width:64px;}
+table.deriv tr.drv td{border-top:1px solid var(--hairline);padding-top:5px;}
+table.deriv tr.drv b{text-transform:uppercase;letter-spacing:.05em;font-size:.74rem;}
+table.deriv tr.term td{padding:1px 6px 1px 16px;color:var(--slate);}
+table.deriv tr.term .ok{color:var(--bull);} table.deriv tr.term .bad{color:var(--bear);} table.deriv tr.tot td{border-top:2px solid var(--ink);}
+table.deriv .flag{font-weight:400;text-transform:none;letter-spacing:0;}
+
+.rankbar{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;align-items:center;font-size:.8rem;}
+.rankbar .track{height:6px;background:var(--sunk);border-radius:3px;overflow:hidden;}
+.rankbar .fill{height:100%;background:var(--accent);}
+td.day{text-align:right;font-family:ui-monospace,"SF Mono",Menlo,monospace;font-variant-numeric:tabular-nums;
+border-radius:3px;min-width:58px;}
+td.day.up{color:var(--bull);} td.day.dn{color:var(--bear);} td.day.na{color:var(--muted);}
+tr.open td.sig::after{content:" open";color:var(--amber);font-size:.7rem;}
+td.day.prov{font-style:italic;opacity:.85;}
+details.card.fold>summary{cursor:pointer;list-style:none;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;}
+details.card.fold>summary::-webkit-details-marker{display:none;}
+details.card.fold>summary::after{content:"▸";color:var(--muted);margin-left:auto;}
+details.card.fold[open]>summary::after{content:"▾";}
+details.card.fold>summary .oneline{font-size:.82rem;color:var(--slate);font-family:ui-monospace,"SF Mono",Menlo,monospace;}
+details.card.fold[open]>summary{margin-bottom:8px;}
+details.ev{font-size:.78rem;color:var(--slate);border-left:2px solid var(--bar);padding:0 0 0 10px;max-width:110ch;margin:2px 0 0;}
+details.ev>summary{cursor:pointer;list-style:none;color:var(--muted);font-size:.74rem;}
+details.ev>summary::-webkit-details-marker{display:none;}
+details.ev>summary::before{content:"▸ ";} details.ev[open]>summary::before{content:"▾ ";}
+details.ev[open]>summary{margin-bottom:3px;}
+details.ev p,details.ev ul{margin:0 0 4px;} details.ev li{margin:1px 0;}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;}}
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Premium Desk</h1>
+    <p class="thesis" id="thesis"></p>
+    <div class="meta" id="meta"></div>
+    <div class="stamps" id="stamps"></div>
+    <div class="banner" id="banner" hidden></div>
+  </header>
+
+  <section id="plays">
+    <div class="sechead"><h2>Plays</h2><p class="sub" id="plays-sub"></p></div>
+    <div class="plays" id="plays-grid"></div>
+    <details class="ev"><summary>Why this panel, and what it is worth</summary><p id="ev-plays"></p></details>
+  </section>
+
+  <section id="track">
+    <div class="sechead"><h2>Five sessions after the signal</h2><p class="sub" id="track-sub"></p></div>
+    <div class="tiles" id="track-tiles"></div>
+    <div class="controls">
+      <button class="chip" id="chip-done" aria-pressed="false">Completed only</button>
+      <button class="chip" id="chip-bull" aria-pressed="false">Bullish only</button>
+      <span id="track-count"></span>
+    </div>
+    <div class="tablewrap"><table id="track-table">
+      <thead><tr>
+        <th>Signal</th><th>Name</th><th>Contract</th><th class="n">Premium</th><th class="n">Spot</th>
+        <th class="n">D0</th><th class="n">D+1</th><th class="n">D+2</th><th class="n">D+3</th><th class="n">D+4</th><th class="n">D+5</th>
+        <th class="n">Best</th><th class="n">Worst</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <details class="ev"><summary>How to read the columns</summary><p id="track-legend"></p></details>
+    <details class="ev"><summary>How to read the record</summary><p id="ev-track"></p></details>
+  </section>
+
+  <section id="tape">
+    <div class="sechead"><h2>Risk gauge</h2><p class="sub">How heavy index volatility is against the model, and the screened prints per session</p></div>
+    <div class="tiles" id="tape-tiles"></div>
+    <div class="grid2">
+      <div class="panel">
+        <h3>VIX, the forecast, and what realised</h3>
+        <div class="chart-host" id="vol-chart"></div>
+        <div class="legend" id="vol-legend"></div>
+        <div class="controls"><button class="tbl" id="vol-table-btn" aria-expanded="false">Show as table</button></div>
+        <div class="hidden-table" id="vol-table" hidden></div>
+      </div>
+      <div class="panel">
+        <h3>Prints that cleared the screen, per session</h3>
+        <div class="chart-host" id="count-chart"></div>
+        <details class="ev"><summary>Note</summary><p id="ev-counts"></p></details>
+      </div>
+    </div>
+    <details class="ev"><summary>What the gauge measures</summary><p id="ev-tape"></p></details>
+  </section>
+
+  <section id="candidates">
+    <div class="sechead"><h2>Prints</h2><p class="sub" id="cand-sub"></p></div>
+    <div class="controls">
+      <label>Sort <select id="sort">
+        <option value="score">Play score, highest first</option>
+        <option value="premium">Premium, largest first</option>
+        <option value="ts">Most recent print first</option>
+        <option value="edge">Closest to an edge first</option>
+      </select></label>
+      <button class="chip" id="chip-buy" aria-pressed="true">Buy-side only</button>
+      <button class="chip" id="chip-live" aria-pressed="true">Hide expired contracts</button>
+      <button class="chip" id="chip-edge" aria-pressed="false">At or near an edge only</button>
+      <button class="chip" id="chip-iso" aria-pressed="false">ISO only</button>
+      <span id="cand-count"></span>
+    </div>
+    <div class="tablewrap"><table id="cand-table">
+      <thead><tr>
+        <th>Session</th><th>Name</th><th>Contract</th><th>Type</th><th class="n">DTE</th><th>Side → dir</th><th class="n">Premium</th>
+        <th class="n">Vol today</th><th>Edge at the print</th><th>Setup</th><th class="n">Since</th><th>Score</th><th class="n">Tech</th><th class="n">Fund</th><th>Catalyst</th>
+        <th class="n">IV rank</th><th class="n">Skew</th><th>Earnings</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <details class="ev"><summary>What the columns mean</summary><p id="cand-legend"></p></details>
+    <details class="ev"><summary>What a print is, and what the screen keeps</summary><p id="ev-sweep"></p></details>
+  </section>
+
+  <section id="name">
+    <div class="sechead"><h2>The name</h2><p class="sub">Select a play or a row</p></div>
+    <div id="name-body"></div>
+  </section>
+
+  <section id="lots">
+    <div class="sechead"><h2>Open lots — hold, trim or sell</h2><p class="sub">From data/option_exit/positions.json, marked live by the exit monitor and read against the plan</p></div>
+    <div class="lots" id="lots-grid"></div>
+    <details class="ev"><summary>What the exit rules are worth</summary><p id="ev-lots"></p></details>
+  </section>
+
+  <footer class="foot" id="foot"></footer>
+</div>
+
+<div class="tip" id="tip" hidden></div>
+<script id="desk-data" type="application/json">__DESK_DATA__</script>
+<script>
+(function(){
+'use strict';
+// ---------------------------------------------------------------- constants and helpers (all declared before use)
+let D = JSON.parse(document.getElementById('desk-data').textContent);
+const LIVE_URL = '__DESK_LIVE__';
+const LIVE = LIVE_URL === 'desk.json' && /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+const $ = (s, r) => (r || document).querySelector(s);
+const SVG = 'http://www.w3.org/2000/svg';
+const SIDE = {ASK: 'ask', BID: 'bid', ABOVE_ASK: 'abv ask', BELOW_BID: 'blw bid'};
+const TYPE = {ISO: 'ISO', AUTO: 'auto', AUCT: 'auct'};
+const MONTH = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const SETUP = {support: 'support — long at the lower edge of value', resistance: 'resistance — short at the upper edge of value',
+               breakout: 'breakout — long through the upper edge', breakdown: 'breakdown — short through the lower edge',
+               balance: 'balance — printed on a point of control', none: 'no edge in reach'};
+const F = {
+  money: v => v == null ? '—' : v >= 1e6 ? '$' + (v / 1e6).toFixed(2) + 'M' : v >= 1e3 ? '$' + Math.round(v / 1e3) + 'k' : '$' + v.toFixed(0),
+  px: v => v == null ? '—' : Number(v).toFixed(2),
+  pct: (v, d) => v == null ? '—' : (v * 100).toFixed(d == null ? 1 : d) + '%',
+  spct: (v, d) => v == null ? '—' : (v > 0 ? '+' : '') + (v * 100).toFixed(d == null ? 1 : d) + '%',
+  n: (v, d) => v == null ? '—' : Number(v).toFixed(d == null ? 1 : d),
+  sn: (v, d) => v == null ? '—' : (v > 0 ? '+' : '') + Number(v).toFixed(d == null ? 1 : d),
+  int: v => v == null ? '—' : Number(v).toLocaleString('en-US'),
+  vol: v => v == null ? '—' : (v * 100).toFixed(1),
+};
+let T = D.tape;
+let BY_ID = Object.fromEntries(D.prints.map(p => [p.id, p]));
+const tip = $('#tip');
+let store = {};
+try { store = JSON.parse(localStorage.getItem('desk2') || '{}') || {}; } catch (e) { store = {}; }
+const state = {sort: store.sort || 'score', buy: store.buy == null ? true : !!store.buy, live: store.live == null ? true : !!store.live,
+               edge: !!store.edge, iso: !!store.iso, sel: store.sel || null};
+
+function remember(k, v){ store[k] = v; try { localStorage.setItem('desk2', JSON.stringify(store)); } catch (e) {} }
+function el(tag, attrs, ...kids){
+  const ns = tag.startsWith('svg:');
+  const n = ns ? document.createElementNS(SVG, tag.slice(4)) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})){
+    if (v == null) continue;
+    if (k === 'text') n.textContent = v;
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v);
+  }
+  for (const c of kids.flat()){ if (c == null) continue; n.append(c.nodeType ? c : document.createTextNode(String(c))); }
+  return n;
+}
+function dlabel(s){ if (!s) return '—'; const [y, m, d] = s.split('-'); return `${d} ${MONTH[+m - 1]}`; }
+function typeShort(t){ t = t || ''; return TYPE[t] || t.replace(/^MULTI_/, 'multi ').replace(/_/g, ' ').toLowerCase(); }
+function typeCell(p){
+  const t = p.trade_type || '';
+  return el('span', {class: 'mono' + (t === 'ISO' ? ' iso' : ' typ'), title: t === 'ISO' ? 'Intermarket sweep: the order swept several exchanges at once' : t.startsWith('MULTI') ? 'One leg of a multi-leg complex order' : t === 'AUTO' ? 'Ordinary electronic fill' : t, text: typeShort(t)});
+}
+function showTip(host, x, y, rows){
+  tip.replaceChildren(...rows.map(r => typeof r === 'string' ? el('div', {}, el('b', {text: r})) : el('div', {class: 'r'}, el('span', {text: r[0]}), el('b', {text: r[1]}))));
+  const hr = host.getBoundingClientRect();
+  tip.style.left = (hr.left + window.scrollX + x) + 'px'; tip.style.top = (hr.top + window.scrollY + y) + 'px'; tip.hidden = false;
+}
+function hideTip(){ tip.hidden = true; }
+function meter(v, max, label, wide){
+  return el('span', {class: 'meter' + (wide ? ' wide' : '')}, el('span', {class: 'track'}, el('span', {class: 'fill', style: `display:block;width:${v == null ? 0 : Math.max(2, Math.min(100, v / max * 100))}%`})), el('span', {class: 'mono', text: label}));
+}
+function foldCard(title, line, ...body){
+  // A card whose body is closed until asked for: the heading and one line of numbers stay visible.
+  return el('details', {class: 'card fold'}, el('summary', {}, el('h3', {text: title}), el('span', {class: 'oneline', text: line || ''})), ...body);
+}
+function note(txt, label){
+  // Prose that must stay available but not in the way: closed by default, one click to read.
+  return el('details', {class: 'ev'}, el('summary', {text: label || 'Why this is here, and what it is worth'}), el('p', {text: txt}));
+}
+function kv(pairs){ return el('dl', {class: 'kv'}, ...pairs.filter(Boolean).flatMap(([k, v, t]) => [el('dt', {text: k}), el('dd', {class: t ? 't' : '', text: v})])); }
+function nameOf(p){ return D.names[p.ticker] || {}; }
+function ivRankFor(p){ const nb = nameOf(p); const r = ((nb.vol || {}).iv_rank || {})[p.direction === 'BULL' ? 'call' : 'put']; return r ? r.rank : null; }
+function skewFor(p){ const s = (nameOf(p).vol || {}).skew30; return s ? s.skew : null; }
+function catalystShort(p){
+  const w = p.score.catalyst_why || '';
+  if (w.startsWith('earnings') && w.includes('inside')) return el('span', {}, el('span', {class: 'pill acc', text: 'earnings ' + dlabel(w.split(' ')[1])}), w.includes('unconfirmed') ? el('span', {class: 'flag', text: ' unconfirmed'}) : null);
+  if (w.startsWith('earnings')) return el('span', {class: 'flag', text: 'earnings ' + dlabel(w.split(' ')[1]) + (w.includes('unconfirmed') ? ' (unconfirmed)' : '') + ' after expiry'});
+  if (w.startsWith('guidance')) return el('span', {class: 'flag', text: w});
+  if (w.includes('headlines')) return el('span', {class: 'flag', text: w});
+  return el('span', {class: 'flag', text: '—'});
+}
+function setupSentence(p){
+  const e = p.edge;
+  if (!e || e.status === 'none') return `${p.direction === 'BULL' ? 'Bullish' : 'Bearish'} sweep with no profile edge in reach (${e ? F.n(Math.abs(e.dist_atr), 2) + ' ATR from ' + e.level : 'no profile'})`;
+  return `${p.direction === 'BULL' ? 'Bullish' : 'Bearish'} sweep, now ${e.status} ${e.level} ${F.px(e.price)} (${F.n(Math.abs(e.dist_atr), 2)} ATR ${e.dist_atr >= 0 ? 'above' : 'below'}) — ${SETUP[e.setup] || e.setup}${p.edge_print && p.edge_print.outside_value ? ' · printed outside the developing value area' : ''}`;
+}
+function sinceLine(p){
+  const q = p.since;
+  if (!q || q.now_pct == null) return null;
+  const fav = q.fav_pct != null && q.fav_pct > 0;
+  const span = `${F.spct(q.max_pct)} / ${F.spct(q.min_pct)}`;
+  return el('div', {class: 'line since', title: `best ${F.spct(q.best_pct)} / worst ${F.spct(q.worst_pct)} the trade's way over ${q.bars} minutes${q.basis === 'live' ? '' : ', to the last settled minute'}`},
+    el('b', {class: fav ? 'good' : 'bad', text: F.spct(q.now_pct)}), ` since the print · ${span} high/low`);
+}
+function planLines(p){
+  const pl = p.plan; if (!pl) return [];
+  return [
+    ['Entry', pl.entry, true],
+    ['Invalidation', `${F.px(pl.invalidation)} (${F.px(pl.risk)} of risk)`],
+    ['Target', pl.target ? `${pl.target.name} ${F.px(pl.target.price)} (${F.px(pl.reward)} of reward)` : 'no level beyond spot in the loaded profiles'],
+    ['Reward / risk', pl.rr == null ? '—' : F.n(pl.rr, 2)],
+    ['1σ over five sessions', p.move_iv == null ? '—' : `$${F.n(p.move_iv, 2)} by IV · $${F.n(p.move_rv, 2)} by realised`],
+  ];
+}
+
+// ---------------------------------------------------------------- header
+function renderHeader(){
+$('#thesis').textContent = 'A sweep at the edge of a volume profile, if the name is technically and fundamentally right and there is a catalyst. Vol, skew and VIX gauge what the option costs. Nothing here prices an order.';
+$('#meta').replaceChildren(
+  el('span', {}, 'Desk as of ', el('b', {text: D.asof})),
+  el('span', {}, 'Prints from ', el('b', {text: D.window[0] + ' → ' + D.window[1]}), ` (${D.n_sessions} sessions)`),
+  el('span', {}, 'Screen: ', el('span', {class: 'mono', text: `$${(D.screen.premium_floor / 1e6).toFixed(0)}M · DTE ≤ ${D.screen.dte_band[1]} · OI ≥ ${D.screen.min_oi} · ex ${D.screen.exclude_tickers.join(',') || '—'} · ex routing ${(D.screen.exclude_trade_types || []).join(',') || '—'}`})),
+  el('span', {}, 'Edge: ', el('span', {class: 'mono', text: `at ≤ ${D.params.at_edge_atr} ATR · near ≤ ${D.params.near_edge_atr} ATR · stop ${D.params.invalidation_atr} ATR through`})),
+  el('span', {}, 'Built ', el('b', {text: D.generated.replace('T', ' ').slice(0, 16)})),
+);
+}
+
+// ---------------------------------------------------------------- plays
+const STRENGTH = v => v >= 1 ? 'very strong' : v >= 0.75 ? 'strong' : v >= 0.5 ? 'ordinary' : 'sold';
+function readout(p){
+  // Everything the play is, as eight values. Prose lives behind the toggles.
+  const s = p.score, nb = nameOf(p), now = p.now || {}, tech = nb.tech || {}, th = nb.tharp,
+        vg = nb.vol || {}, e = p.edge, pl = p.plan, tc = s.tech_checks,
+        ivr = ivRankFor(p), sk = skewFor(p), pr = nb.profile;
+  return el('div', {class: 'minitiles'},
+    tile('Score', F.n(s.total, 0), `${s.points.edge >= 15 ? 'edge' : 'thin edge'} · ${s.points.tech >= 11 ? 'tech with it' : 'tech against'}`, {good: s.total >= 70, bad: s.total < 45}),
+    tile('The print', STRENGTH(s.parts.sweep),
+      `${F.money(p.premium)} · ${typeShort(p.trade_type)} · ${SIDE[p.side] || p.side.toLowerCase()}`,
+      {good: s.parts.sweep >= 0.75, bad: s.parts.sweep < 0.5}),
+    tile('Volume profile', e ? `${e.status} ${e.level}` : 'no edge',
+      e ? `${F.px(e.price)} · ${F.n(Math.abs(e.dist_atr), 2)} ATR · ${e.setup}` : 'nothing in reach',
+      {good: e && e.status === 'at', bad: !e}),
+    tile('Technicals', tc.n ? `${tc.passed}/${tc.n}` : '—',
+      `RSI ${F.n(tech.rsi14, 0)} · %B ${F.n(tech.bb_pctb, 2)}`,
+      {good: tc.n && tc.passed === tc.n, bad: tc.n && tc.passed <= 1}),
+    tile('Market type (Tharp)', th ? th.type_6 : '—', th ? `SQN ${F.n(th.sqn, 2)} · ATR% ${F.n(th.atr_rank, 0)}` : 'not enough history'),
+    tile('IV', p.iv == null ? '—' : F.vol(p.iv),
+      `${ivr == null ? 'no rank' : 'rank ' + F.pct(ivr, 0)}${sk == null ? '' : ' · skew ' + F.sn(sk, 1)}${p.iv_rv ? ' · ' + F.n(p.iv_rv, 2) + '× realised' : ''}`,
+      {bad: ivr != null && ivr >= 0.7}),
+    tile('Option volume', now.volume == null ? '—' : F.int(now.volume),
+      now.volume == null ? (p.expired ? 'expired' : 'no bar yet') :
+        `${p.vol_oi == null ? '' : F.n(p.vol_oi, 1) + '× OI · '}VWAP ${F.px(now.vwap)}`,
+      {good: p.vol_oi != null && p.vol_oi >= 1}),
+    tile('Reward / risk', pl && pl.rr != null ? F.n(pl.rr, 2) + '×' : '—',
+      pl ? `stop ${F.px(pl.invalidation)} · target ${pl.target ? F.px(pl.target.price) : '—'}` : 'no plan',
+      {good: pl && pl.rr >= 2, bad: pl && pl.rr != null && pl.rr < 1}),
+    p.cluster ? tile('Burst', `${p.cluster.n} prints`,
+      `${F.money(p.cluster.premium)} in ${p.cluster.span_min} min · ${p.cluster.bought} bought · ${F.n(s.points.burst, 0)} pts`,
+      {good: s.parts.burst >= 0.75}) : null,
+  );
+}
+function playCard(p, rank){
+  const s = p.score, nb = nameOf(p), ivr = ivRankFor(p), sk = skewFor(p);
+  const card = el('div', {class: 'card play', tabindex: 0, role: 'button', 'aria-selected': String(state.sel === p.id), 'data-id': p.id},
+    el('div', {class: 'head'}, el('span', {class: 'tk', text: p.ticker}), el('span', {class: 'dir ' + p.direction, text: p.direction}),
+      el('span', {class: 'mono', text: `${p.cp}${F.px(p.strike)} ${dlabel(p.expiry)}`}),
+      el('span', {class: 'flag', text: `#${rank} · ${dlabel(p.session)} ${p.time}`}), p.live_today ? el('span', {class: 'pill acc', text: 'today'}) : null,
+      el('span', {class: 'score', text: F.n(s.total, 0)}, el('small', {text: '/ 100'}))),
+    el('div', {class: 'setup', text: setupSentence(p)}),
+    readout(p),
+    sinceLine(p),
+  );
+  const pick = () => { select(p.id); document.getElementById('name').scrollIntoView(); };
+  card.addEventListener('click', pick);
+  card.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); } });
+  return card;
+}
+function renderPlays(){
+  const grid = $('#plays-grid');
+  const plays = D.plays.map(id => BY_ID[id]).filter(Boolean);
+  grid.replaceChildren(...plays.map((p, i) => playCard(p, i + 1)));
+  if (!plays.length) grid.append(el('p', {class: 'empty', text: 'No buy-side print in the window sat at or near a profile edge.'}));
+  const n = D.prints.filter(p => p.score.is_play).length;
+  $('#plays-sub').textContent = `${n} of ${D.prints.length} prints are plays — bought, unexpired, at or near an edge right now. One card per name and direction, ranked by a score that orders the list and does not forecast.`;
+  $('#ev-plays').textContent = D.evidence.plays;
+}
+
+// ---------------------------------------------------------------- five sessions after the signal
+const tState = {done: !!store.tdone, bull: !!store.tbull};
+function dayCell(path, i, dir){
+  const r = (path || []).find(x => x.day === i);
+  if (!r) return el('td', {class: 'day na', text: '·'});
+  const fav = dir === 'BULL' ? r.pct : -r.pct;
+  const cls = 'day ' + (Math.abs(r.pct) < 0.0005 ? '' : fav > 0 ? 'up' : 'dn') + (r.provisional ? ' prov' : '');
+  return el('td', {class: cls, title: r.provisional ? `${r.date} · live ${F.px(r.close)} — this session has not settled` : `${r.date} · close ${F.px(r.close)}`,
+    text: F.spct(r.pct) + (r.provisional ? '*' : '')});
+}
+function trackVisible(){
+  let rows = (D.tracker || []).slice();
+  if (tState.done) rows = rows.filter(r => r.complete);
+  if (tState.bull) rows = rows.filter(r => r.direction === 'BULL');
+  return rows.sort((a, b) => (a.session + a.time) < (b.session + b.time) ? 1 : -1);
+}
+function renderTrack(){
+  const all = D.tracker || [];
+  const done = all.filter(r => r.complete);
+  const T5 = (D.track || {}).days || 5;
+  const mean = xs => xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null;
+  const favs = done.map(r => r.last_fav);
+  const med = (() => { const s = favs.slice().sort((a, b) => a - b); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null; })();
+  $('#track-tiles').replaceChildren(
+    tile('Signals completing five sessions', String(done.length), `of ${all.length} in the last ${(D.track || {}).sessions || 25} sessions`),
+    tile('Went the trade\'s way', done.length ? F.pct(done.filter(r => r.last_fav > 0).length / done.length, 0) : '—', `${done.filter(r => r.last_fav > 0).length} of ${done.length} after ${T5} sessions`),
+    tile('Mean move, the trade\'s way', done.length ? F.spct(mean(favs)) : '—', done.length ? `median ${F.spct(med)}` : 'no completed signals yet'),
+    tile('Mean best / worst', done.length ? `${F.spct(mean(done.map(r => r.best)))} / ${F.spct(mean(done.map(r => r.worst)))}` : '—', 'high and low water marks over the five sessions'),
+  );
+  $('#track-sub').textContent = `Every buy-side signal of the last ${(D.track || {}).sessions || 25} sessions, and what the stock did for ${T5} sessions after it.`;
+  const rows = trackVisible();
+  $('#track-table tbody').replaceChildren(...rows.map(r => {
+    const tr = el('tr', {class: r.complete ? '' : 'open'},
+      el('td', {class: 'sig'}, el('span', {class: 'mono', text: dlabel(r.session) + ' ' + r.time})),
+      el('td', {}, el('span', {class: 'tick-t', text: r.ticker}), ' ', el('span', {class: 'dir ' + r.direction, text: r.direction})),
+      el('td', {}, el('span', {class: 'mono', text: `${r.cp} ${F.px(r.strike)} ${dlabel(r.expiry)}`})),
+      el('td', {class: 'n', text: F.money(r.premium)}),
+      el('td', {class: 'n', text: F.px(r.ref)}),
+      ...[0, 1, 2, 3, 4, 5].map(i => dayCell(r.path, i, r.direction)),
+      el('td', {class: 'n', text: F.spct(r.best)}),
+      el('td', {class: 'n', text: F.spct(r.worst)}),
+    );
+    return tr;
+  }));
+  $('#track-count').textContent = `${rows.length} of ${all.length} shown`;
+  $('#track-legend').textContent = `A starred D0 is today's signal marked live, because the session has not settled. D0 is otherwise the signal's own session close, already measured from the print's spot — so a signal that printed into a move starts away from zero. Green is the trade's way (a bearish signal's green is a falling stock). Best and worst are the high and low water marks over the window, signed the trade's way. Only settled sessions enter: today's in-progress bar never does.`;
+  $('#ev-track').textContent = D.evidence.tracker;
+}
+for (const [id, key, sk] of [['#chip-done', 'done', 'tdone'], ['#chip-bull', 'bull', 'tbull']]){
+  $(id).setAttribute('aria-pressed', String(tState[key]));
+  $(id).addEventListener('click', ev => { tState[key] = !tState[key]; ev.currentTarget.setAttribute('aria-pressed', String(tState[key])); remember(sk, tState[key]); renderTrack(); });
+}
+
+// ---------------------------------------------------------------- the tape
+function tile(lab, val, ctx, opts){
+  opts = opts || {};
+  return el('div', {class: 'tile' + (opts.hero ? ' hero' : '') + (opts.stale ? ' stale' : '') + (opts.good ? ' good' : '') + (opts.bad ? ' bad' : '')}, el('div', {class: 'lab', text: lab}), el('div', {class: 'val', text: val}), ctx ? el('div', {class: 'ctx', text: ctx}) : null);
+}
+function renderTape(){
+const stale = T.model_date < D.settled;
+$('#tape-tiles').replaceChildren(
+  tile('Index vol is', T.heavy, `VIX ${F.n(T.vix)} vs the model's ${F.n(T.model_cc)} for the next five sessions`, {hero: true, stale}),
+  tile('VIX minus the forecast', F.sn(T.gap) + ' pts', T.gap_pct == null ? '' : `wider than ${F.pct(T.gap_pct, 0)} of sessions since 2019`, {stale}),
+  tile('SPY close', F.px(T.spot), `${dlabel(T.spy_date)} · realised 5s ${F.n(T.rv5_cc)} / 20s ${F.n(T.rv20_cc)} pts`),
+  tile('1σ move over five sessions', `$${F.n(T.move_vix)} by VIX`, `$${F.n(T.move_model)} by the model`, {stale}),
+  tile('Realised below VIX, last 250', F.pct(T.premium.share_below, 0), `by ${F.n(T.premium.mean_pts)} pts on average — what a long option pays for`),
+  tile('TimesFM 10–90 band', T.tfm ? `${F.n(T.tfm.lo)} – ${F.n(T.tfm.hi)}` : '—', T.tfm ? `median ${F.n(T.tfm.mid)}, range basis, ${dlabel(T.tfm.date)}` : 'no forecast on disk'),
+  T.tharp ? tile('Market type (Tharp)', T.tharp.type_6, `SPY · SQN ${F.n(T.tharp.sqn, 2)} · ATR% rank ${F.n(T.tharp.atr_rank, 0)} · ${T.tharp.run} session${T.tharp.run === 1 ? '' : 's'} in this band · a descriptor, not a signal`) : null,
+);
+$('#vol-chart').replaceChildren(); volChart($('#vol-chart'), T.history);
+$('#count-chart').replaceChildren(); countChart($('#count-chart'), T.counts);
+$('#ev-counts').textContent = 'The daily sweep count is a borderline volatility feature (DM t −1.7 to −1.9) and nothing on its own — VOL_MODEL.md §3.';
+$('#ev-tape').textContent = D.evidence.vol + (stale ? ` — the model row is from ${T.model_date}; re-run vol_model.py to bring it to ${D.settled}.` : '');
+}
+function volChart(host, rows){
+  const W = 720, H = 240, m = {t: 14, r: 64, b: 26, l: 38};
+  rows = rows.filter(r => r.vix != null);
+  if (!rows.length) { host.append(el('p', {class: 'empty', text: 'No model history on disk.'})); return; }
+  const xs = i => m.l + (rows.length === 1 ? 0 : i / (rows.length - 1)) * (W - m.l - m.r);
+  const vals = rows.flatMap(r => [r.vix, r.model, r.real].filter(v => v != null));
+  let lo = Math.floor(Math.min(...vals) / 5) * 5, hi = Math.ceil(Math.max(...vals) / 5) * 5; if (hi <= lo) hi = lo + 5;
+  const ys = v => m.t + (hi - v) / (hi - lo) * (H - m.t - m.b);
+  const svg = el('svg:svg', {viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': 'VIX, the model forecast and realised volatility over the last sessions'});
+  const step = (hi - lo) > 30 ? 10 : 5;
+  for (let v = lo; v <= hi; v += step){ svg.append(el('svg:line', {x1: m.l, x2: W - m.r, y1: ys(v), y2: ys(v), class: 'grid'})); svg.append(el('svg:text', {x: m.l - 6, y: ys(v) + 4, class: 'tick', 'text-anchor': 'end', text: v})); }
+  const every = Math.max(1, Math.round(rows.length / 5));
+  rows.forEach((r, i) => { if (i % every === 0 || i === rows.length - 1) svg.append(el('svg:text', {x: xs(i), y: H - 8, class: 'tick', 'text-anchor': i === rows.length - 1 ? 'end' : 'middle', text: dlabel(r.date)})); });
+  const path = key => rows.map((r, i) => r[key] == null ? null : `${i && rows[i - 1][key] != null ? 'L' : 'M'}${xs(i).toFixed(1)},${ys(r[key]).toFixed(1)}`).filter(Boolean).join(' ');
+  svg.append(el('svg:path', {d: path('real'), class: 'line thin s3'}), el('svg:path', {d: path('model'), class: 'line s2'}), el('svg:path', {d: path('vix'), class: 'line s1'}));
+  const last = rows[rows.length - 1];
+  svg.append(el('svg:text', {x: xs(rows.length - 1) + 6, y: ys(last.vix) + 4, class: 'lbl strong', text: 'VIX ' + F.n(last.vix)}));
+  if (last.model != null) svg.append(el('svg:text', {x: xs(rows.length - 1) + 6, y: ys(last.model) + 4, class: 'lbl', text: 'model ' + F.n(last.model)}));
+  const xh = el('svg:line', {x1: 0, x2: 0, y1: m.t, y2: H - m.b, class: 'xhair', visibility: 'hidden'});
+  const hit = el('svg:rect', {x: m.l, y: 0, width: W - m.l - m.r, height: H, class: 'hit'});
+  hit.addEventListener('pointermove', ev => { const rect = svg.getBoundingClientRect(); const px = (ev.clientX - rect.left) / rect.width * W; const i = Math.max(0, Math.min(rows.length - 1, Math.round((px - m.l) / (W - m.l - m.r) * (rows.length - 1)))); const r = rows[i]; xh.setAttribute('x1', xs(i)); xh.setAttribute('x2', xs(i)); xh.setAttribute('visibility', 'visible'); showTip(host, xs(i) / W * rect.width, 0, [r.date, ['VIX', F.n(r.vix)], ['model, next 5', F.n(r.model)], ['realised, next 5', r.real == null ? 'not yet' : F.n(r.real)]]); });
+  hit.addEventListener('pointerleave', () => { xh.setAttribute('visibility', 'hidden'); hideTip(); });
+  svg.append(xh, hit);
+  host.append(svg);
+  $('#vol-legend').replaceChildren(
+    el('span', {}, el('span', {class: 'key', style: 'border-color:var(--s1)'}), 'VIX at the close'),
+    el('span', {}, el('span', {class: 'key', style: 'border-color:var(--s2)'}), 'model forecast for the next five sessions, close-to-close'),
+    el('span', {}, el('span', {class: 'key', style: 'border-color:var(--s3)'}), 'what then realised over those five sessions'));
+  $('#vol-table').replaceChildren(el('table', {}, el('thead', {}, el('tr', {}, ...['Session', 'VIX', 'Model', 'Realised'].map((h, i) => el('th', {class: i ? 'n' : '', text: h})))),
+    el('tbody', {}, ...rows.slice(-15).reverse().map(r => el('tr', {}, el('td', {text: r.date}), el('td', {class: 'n', text: F.n(r.vix)}), el('td', {class: 'n', text: F.n(r.model)}), el('td', {class: 'n', text: r.real == null ? '—' : F.n(r.real)}))))));
+}
+$('#vol-table-btn').addEventListener('click', ev => { const b = ev.currentTarget, open = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', String(!open)); $('#vol-table').hidden = open; b.textContent = open ? 'Show as table' : 'Hide table'; });
+function countChart(host, counts){
+  const W = 720, H = 150, m = {t: 10, r: 10, b: 24, l: 30};
+  const peak = Math.max(1, ...counts.map(c => c.n));
+  const bw = (W - m.l - m.r) / counts.length;
+  const ys = v => m.t + (1 - v / peak) * (H - m.t - m.b);
+  const svg = el('svg:svg', {viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': 'Prints that cleared the screen per session'});
+  for (const v of [0, Math.round(peak / 2), peak]){ svg.append(el('svg:line', {x1: m.l, x2: W - m.r, y1: ys(v), y2: ys(v), class: 'grid'})); svg.append(el('svg:text', {x: m.l - 6, y: ys(v) + 4, class: 'tick', 'text-anchor': 'end', text: v})); }
+  counts.forEach((c, i) => {
+    const x = m.l + i * bw + 2, w = Math.max(2, Math.min(24, bw - 4));
+    const r = el('svg:rect', {x: x + (bw - 4 - w) / 2, y: ys(c.n), width: w, height: Math.max(0, ys(0) - ys(c.n)), rx: 3, class: 'bin' + (i === counts.length - 1 ? ' poc' : '')});
+    r.addEventListener('pointermove', () => { const rect = svg.getBoundingClientRect(); showTip(host, (x + bw / 2) / W * rect.width, ys(c.n) / H * rect.height, [c.session, ['cleared the screen', String(c.n)]]); });
+    r.addEventListener('pointerleave', hideTip);
+    svg.append(r);
+    if (i === 0 || i === counts.length - 1) svg.append(el('svg:text', {x: x + bw / 2, y: H - 8, class: 'tick', 'text-anchor': i ? 'end' : 'start', text: dlabel(c.session)}));
+  });
+  svg.append(el('svg:text', {x: m.l + (counts.length - 1) * bw + bw / 2, y: ys(counts[counts.length - 1].n) - 5, class: 'lbl strong', 'text-anchor': 'middle', text: counts[counts.length - 1].n}));
+  host.append(svg);
+}
+
+// ---------------------------------------------------------------- prints table
+$('#sort').value = state.sort;
+for (const [id, key] of [['#chip-buy', 'buy'], ['#chip-live', 'live'], ['#chip-edge', 'edge'], ['#chip-iso', 'iso']]) $(id).setAttribute('aria-pressed', String(state[key]));
+function renderPrintsMeta(){
+  const mix = {}; for (const p of D.prints){ const k = typeShort(p.trade_type); mix[k] = (mix[k] || 0) + 1; }
+  const mixTxt = Object.entries(mix).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(' · ');
+  const bought = D.prints.filter(p => p.buy_side).length;
+  $('#cand-sub').textContent = `${D.prints.length} prints from ${new Set(D.prints.map(p => p.ticker)).size} names — ${bought} bought, ${D.prints.length - bought} sold · ${mixTxt}.`;
+    $('#ev-sweep').textContent = D.evidence.sweep;
+}
+function visible(){
+  let rows = D.prints.slice();
+  if (state.buy) rows = rows.filter(p => p.buy_side);
+  if (state.live) rows = rows.filter(p => !p.expired);
+  if (state.edge) rows = rows.filter(p => p.edge && p.edge.status !== 'none');
+  if (state.iso) rows = rows.filter(p => p.trade_type === 'ISO');
+  const key = state.sort;
+  rows.sort((a, b) => {
+    if (key === 'ts') return b.ts < a.ts ? -1 : 1;
+    if (key === 'edge') return (a.edge ? Math.abs(a.edge.dist_atr) : 1e9) - (b.edge ? Math.abs(b.edge.dist_atr) : 1e9);
+    if (key === 'score') return b.score.total - a.score.total;
+    const av = a[key] == null ? -Infinity : a[key], bv = b[key] == null ? -Infinity : b[key];
+    return bv - av;
+  });
+  return rows;
+}
+function sinceCell(p){
+  const q = p.since;
+  if (!q || q.now_pct == null) return el('span', {class: 'flag', text: '—'});
+  const fav = q.fav_pct != null && q.fav_pct > 0;
+  return el('span', {title: `high ${F.spct(q.max_pct)} / low ${F.spct(q.min_pct)} since the print`},
+    el('b', {class: fav ? 'good' : 'bad', text: F.spct(q.now_pct)}),
+    el('span', {class: 'flag', text: ` ${F.spct(q.max_pct, 0)}/${F.spct(q.min_pct, 0)}`}));
+}
+function edgeCell(p){
+  const e = p.edge;
+  if (!e) return el('span', {class: 'flag', text: 'no profile'});
+  const txt = `${e.level} · ${F.n(Math.abs(e.dist_atr), 2)} ATR`;
+  return e.status === 'at' ? el('span', {}, el('span', {class: 'pill acc', text: 'at'}), ' ', el('span', {class: 'mono', text: txt}))
+       : e.status === 'near' ? el('span', {}, el('span', {class: 'pill note', text: 'near'}), ' ', el('span', {class: 'mono', text: txt}))
+       : el('span', {class: 'flag', text: txt});
+}
+function earnCell(p){
+  const nb = nameOf(p), en = (nb.earnings || {}).next;
+  if (!en) return el('span', {class: 'flag', text: 'no date'});
+  const inLife = !p.expired && en.sessions_away <= p.dte_now;
+  return el('span', {}, el('span', {class: 'flag', text: `${dlabel(en.date)} · ${en.sessions_away}s${en.verified ? '' : ' · unconfirmed'}`}), inLife ? el('span', {class: 'pill note', style: 'margin-left:4px', text: 'in life'}) : null);
+}
+function renderTable(){
+  const rows = visible();
+  $('#cand-table tbody').replaceChildren(...rows.map(p => {
+    const s = p.score, fb = nameOf(p).fund, ivr = ivRankFor(p), sk = skewFor(p);
+    const tr = el('tr', {tabindex: 0, class: p.expired ? 'expired' : '', 'aria-selected': String(state.sel === p.id), 'data-id': p.id},
+      el('td', {}, el('span', {class: 'mono', text: dlabel(p.session) + ' ' + p.time}), p.live_today ? el('span', {class: 'pill acc', style: 'margin-left:4px', text: 'today'}) : null),
+      el('td', {}, el('span', {class: 'tick-t', text: p.ticker})),
+      el('td', {}, el('span', {class: 'mono', text: `${p.cp} ${F.px(p.strike)} ${dlabel(p.expiry)}`}), p.expired ? el('span', {class: 'pill note', style: 'margin-left:6px', text: 'expired'}) : null),
+      el('td', {}, typeCell(p)),
+      el('td', {class: 'n', text: p.expired ? '—' : p.dte_now}),
+      el('td', {}, el('span', {class: 'mono', text: SIDE[p.side] || p.side.toLowerCase()}), ' → ', el('span', {class: 'dir ' + p.direction, text: p.direction})),
+      el('td', {class: 'n', text: F.money(p.premium)}),
+      el('td', {class: 'n', title: p.vol_oi == null ? '' : `${F.n(p.vol_oi, 1)}× the open interest recorded at the print`},
+        (p.now || {}).volume == null ? '—' : el('span', {class: p.vol_oi != null && p.vol_oi >= 1 ? 'good' : '', text: F.int((p.now || {}).volume)})),
+      el('td', {}, edgeCell(p)),
+      el('td', {}, el('span', {class: p.edge && p.edge.setup !== 'none' ? '' : 'flag', text: p.edge ? p.edge.setup : '—'})),
+      el('td', {class: 'n'}, sinceCell(p)),
+      el('td', {}, meter(s.total, 100, F.n(s.total, 0))),
+      el('td', {class: 'n', text: `${s.tech_checks.passed}/${s.tech_checks.n}`}),
+      el('td', {class: 'n', text: fb && fb.composite != null ? F.pct(fb.composite, 0) : '—'}),
+      el('td', {}, catalystShort(p)),
+      el('td', {class: 'n', text: ivr == null ? '—' : F.pct(ivr, 0)}),
+      el('td', {class: 'n', text: sk == null ? '—' : F.sn(sk, 1)}),
+      el('td', {}, earnCell(p)),
+    );
+    const pick = () => select(p.id);
+    tr.addEventListener('click', pick);
+    tr.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); } });
+    return tr;
+  }));
+  $('#cand-count').textContent = `${rows.length} of ${D.prints.length} shown`;
+}
+$('#sort').addEventListener('change', ev => { state.sort = ev.target.value; remember('sort', state.sort); renderTable(); });
+for (const [id, key] of [['#chip-buy', 'buy'], ['#chip-live', 'live'], ['#chip-edge', 'edge'], ['#chip-iso', 'iso']]){
+  $(id).addEventListener('click', ev => { state[key] = !state[key]; ev.currentTarget.setAttribute('aria-pressed', String(state[key])); remember(key, state[key]); renderTable(); });
+}
+$('#cand-legend').textContent = `Edge is the nearest profile level to the print's own spot, in ATR14 — at ≤ ${D.params.at_edge_atr}, near ≤ ${D.params.near_edge_atr}; edges are levels that existed before the print — the prior session's value-area edges, the last four naked POCs and the ${D.params.composite_sessions}-session composite VA; POCs and the prior high and low are targets, not edges, and the session's own developing value area is context only, because early in a session it is just the price. Each name panel states how much of the recent range its edges cover, so 'at' can be read against chance. Tech is checks passed in the trade's direction; Fund is the cross-sectional rank; IV rank and skew are on the side bought (25Δ put minus 25Δ call, + means puts dearer). Sides: ask and abv ask were bought; bid and blw bid were sold and are never plays. Vol today is the CONTRACT's own volume in the current session, consolidated across exchanges — green when it is at or above the open interest the vendor recorded AT THE PRINT (not today's OI, which settles overnight), which means the line is still being traded rather than sitting. Since is the stock's move from the vendor's spot on the print, with the high and low water marks since; green means the move went the trade's way. An unconfirmed report date is the vendor's placeholder and moves as the quarter approaches; it counts less as a catalyst.`;
+
+// ---------------------------------------------------------------- the name
+function select(id){
+  const p = BY_ID[id]; if (!p) return;
+  state.sel = id; remember('sel', id);
+  for (const tr of document.querySelectorAll('#cand-table tbody tr')) tr.setAttribute('aria-selected', String(tr.dataset.id === id));
+  for (const c of document.querySelectorAll('#plays-grid .play')) c.setAttribute('aria-selected', String(c.dataset.id === id));
+  renderName(p);
+}
+const REGIME_FILL = {bull: 'var(--bull)', bear: 'var(--bear)', sideways: 'var(--slate)'};
+function regimeAt(nb, date){
+  const h = (nb.tharp || {}).history || [];
+  for (let i = h.length - 1; i >= 0; i--) if (h[i].date <= date) return h[i];
+  return null;
+}
+function regimeRibbon(svg, nb, cells, y, h, host, W, H){
+  // One cell per session, coloured by Tharp's direction band, solid when the band is 'volatile'.
+  // An overlay only: nothing here enters the score (see the panel's evidence note).
+  if (!(nb.tharp || {}).history) return;
+  for (const c of cells){
+    const r = regimeAt(nb, c.date); if (!r) continue;
+    const rect = el('svg:rect', {x: c.x, y, width: Math.max(1, c.w), height: h, rx: 1,
+      fill: REGIME_FILL[r.d] || 'var(--slate)', 'fill-opacity': r.v === 'volatile' ? 0.55 : 0.22});
+    const hit = el('svg:rect', {x: c.x, y: y - 2, width: Math.max(1, c.w), height: h + 4, class: 'hit'});
+    hit.addEventListener('pointermove', () => { const rc = svg.getBoundingClientRect();
+      showTip(host, (c.x + c.w / 2) / W * rc.width, y / H * rc.height,
+        [`${dlabel(c.date)} · Tharp`, ['market type', r.type], ['Market SQN', F.n(r.sqn, 2)], ['', 'a descriptor — it feeds nothing']]); });
+    hit.addEventListener('pointerleave', hideTip);
+    svg.append(rect, hit);
+  }
+}
+function priceChart(host, nb, p){
+  // The stock itself: 5-minute closes over the desk's window, with the live edge, the stop, the
+  // target and every print of this name drawn on it. One subpath per session — the overnight gap
+  // is a gap, not a slope.
+  const path = nb.path; if (!path || !path.sessions || !path.sessions.length) return;
+  const pts = [];
+  path.sessions.forEach((sx, si) => sx.t.forEach((t, i) => pts.push({s: sx.date, si, t, c: sx.c[i]})));
+  if (pts.length < 2) return;
+  const W = 560, H = 240, m = {t: 12, r: 104, b: 26, l: 54};
+  const marks = [
+    p.edge ? {v: p.edge.price, cls: 'naked', lab: `${p.edge.level} ${F.px(p.edge.price)}`, strong: true} : null,
+    p.plan ? {v: p.plan.invalidation, cls: 'stop', lab: `stop ${F.px(p.plan.invalidation)}`, strong: true} : null,
+    p.plan && p.plan.target ? {v: p.plan.target.price, cls: 'target', lab: `target ${F.px(p.plan.target.price)}`, strong: true} : null,
+  ].filter(Boolean);
+  // The strike can sit far outside the window — let it into the picture only if it does not squash
+  // the price action; otherwise it rides the edge as a label.
+  const cs = pts.map(x => x.c), extra = marks.map(x => x.v).concat([p.spot]).filter(v => v != null);
+  let lo = Math.min(...cs, ...extra), hi = Math.max(...cs, ...extra);
+  if (p.strike != null && p.strike >= lo - (hi - lo) * 0.25 && p.strike <= hi + (hi - lo) * 0.25){
+    marks.push({v: p.strike, cls: 'k', lab: `K ${F.px(p.strike)}`});
+    lo = Math.min(lo, p.strike); hi = Math.max(hi, p.strike);
+  }
+  const pad = (hi - lo) * 0.04 || 1; lo -= pad; hi += pad;
+  const xs = i => m.l + i / (pts.length - 1) * (W - m.l - m.r);
+  const ys = v => m.t + (hi - v) / Math.max(1e-9, hi - lo) * (H - m.t - m.b);
+  const svg = el('svg:svg', {viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img',
+    'aria-label': `${p.ticker} price, ${path.sessions.length} sessions of ${path.step}-minute closes, with the plan drawn on it`});
+  for (const v of [lo + (hi - lo) * 0.0, (lo + hi) / 2, hi]){
+    svg.append(el('svg:line', {x1: m.l, x2: W - m.r, y1: ys(v), y2: ys(v), class: 'grid'}),
+      el('svg:text', {x: m.l - 6, y: ys(v) + 4, class: 'tick', 'text-anchor': 'end', text: F.px(v)}));
+  }
+  // session dividers and date ticks
+  let start = 0;
+  pts.forEach((x, i) => {
+    if (i && x.si !== pts[i - 1].si){
+      svg.append(el('svg:line', {x1: xs(i), x2: xs(i), y1: m.t, y2: H - m.b, class: 'grid'}));
+      start = i;
+    }
+    if (i === 0 || x.si !== pts[i - 1].si) svg.append(el('svg:text', {x: xs(i) + 3, y: H - 8, class: 'tick', text: dlabel(x.s)}));
+  });
+  // Tharp's market type behind the line: one band per session
+  const cells = [];
+  path.sessions.forEach(sx => {
+    const i0 = pts.findIndex(q => q.s === sx.date), i1 = pts.length - 1 - pts.slice().reverse().findIndex(q => q.s === sx.date);
+    cells.push({date: sx.date, x: xs(i0), w: xs(i1) - xs(i0)});
+  });
+  regimeRibbon(svg, nb, cells, m.t - 8, 5, host, W, H);
+  let d = '';
+  pts.forEach((x, i) => { d += `${(i && x.si === pts[i - 1].si) ? 'L' : 'M'}${xs(i).toFixed(1)},${ys(x.c).toFixed(1)} `; });
+  svg.append(el('svg:path', {d, class: 'line', style: 'stroke:var(--ink)'}));
+  const labels = [];
+  for (const mk of marks){
+    if (mk.v == null) continue;
+    svg.append(el('svg:line', {x1: m.l, x2: W - m.r + 4, y1: ys(mk.v), y2: ys(mk.v), class: mk.cls}));
+    labels.push({y: ys(mk.v), label: mk.lab, strong: !!mk.strong});
+  }
+  // every print of this name: a dot at the vendor's spot, the selected one filled
+  const idxOf = x => { let k = -1; pts.forEach((q, i) => { if (q.s === x.session && q.t <= x.time) k = i; }); return k; };
+  for (const x of D.prints.filter(q => q.ticker === p.ticker)){
+    const i = idxOf(x); if (i < 0 || x.spot_print == null) continue;
+    const sel = x.id === p.id;
+    const c = el('svg:circle', {cx: xs(i), cy: ys(x.spot_print), r: sel ? 5 : 3.5, class: 'dot',
+      style: `fill:${sel ? (x.direction === 'BULL' ? 'var(--good)' : 'var(--bear)') : 'var(--band)'};stroke:${x.direction === 'BULL' ? 'var(--good)' : 'var(--bear)'}`});
+    const hit = el('svg:circle', {cx: xs(i), cy: ys(x.spot_print), r: 9, class: 'hit'});
+    hit.addEventListener('pointermove', () => { const rect = svg.getBoundingClientRect();
+      showTip(host, xs(i) / W * rect.width, ys(x.spot_print) / H * rect.height,
+        [`${dlabel(x.session)} ${x.time} · ${x.direction}`, ['spot at the print', F.px(x.spot_print)],
+         ['contract', `${x.cp}${F.px(x.strike)} ${dlabel(x.expiry)}`], ['premium', F.money(x.premium)],
+         ['side', SIDE[x.side] || x.side], ['score', F.n(x.score.total, 0)]]); });
+    hit.addEventListener('pointerleave', hideTip);
+    svg.append(c, hit);
+  }
+  // where it is now
+  if (p.spot != null){
+    const xe = xs(pts.length - 1);
+    svg.append(el('svg:circle', {cx: xe, cy: ys(p.spot), r: 4, class: 'dot', style: 'fill:var(--ink)'}));
+    labels.push({y: ys(p.spot), label: `${p.spot_basis === 'live' ? 'last' : 'close'} ${F.px(p.spot)}`, strong: true});
+  }
+  if (!marks.some(mk => mk.cls === 'k') && p.strike != null)
+    svg.append(el('svg:text', {x: W - m.r + 8, y: p.strike > hi ? m.t + 4 : H - m.b, class: 'lbl',
+      text: `K ${F.px(p.strike)} ${p.strike > hi ? 'above' : 'below'} (${F.spct(p.strike / p.spot - 1, 0)})`}));
+  labels.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labels.length; i++) if (labels[i].y - labels[i - 1].y < 11) labels[i].y = labels[i - 1].y + 11;
+  for (const lb of labels) svg.append(el('svg:text', {x: W - m.r + 8, y: lb.y + 4, class: 'lbl' + (lb.strong ? ' strong' : ''), text: lb.label}));
+  const xh = el('svg:line', {x1: 0, x2: 0, y1: m.t, y2: H - m.b, class: 'xhair', visibility: 'hidden'});
+  const hit = el('svg:rect', {x: m.l, y: 0, width: W - m.l - m.r, height: H, class: 'hit'});
+  hit.addEventListener('pointermove', ev => {
+    const rect = svg.getBoundingClientRect(), px = (ev.clientX - rect.left) / rect.width * W;
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round((px - m.l) / (W - m.l - m.r) * (pts.length - 1))));
+    const q = pts[i]; xh.setAttribute('x1', xs(i)); xh.setAttribute('x2', xs(i)); xh.setAttribute('visibility', 'visible');
+    const rows = [`${dlabel(q.s)} ${q.t}`, ['close', F.px(q.c)]];
+    if (p.edge) rows.push(['to ' + p.edge.level, F.spct(q.c / p.edge.price - 1)]);
+    if (p.spot_print != null) rows.push(['vs the print', F.spct(q.c / p.spot_print - 1)]);
+    showTip(host, xs(i) / W * rect.width, 0, rows);
+  });
+  hit.addEventListener('pointerleave', () => { xh.setAttribute('visibility', 'hidden'); hideTip(); });
+  svg.append(xh, hit);
+  host.append(svg);
+}
+function derivTable(s){
+  // The score, as the sum it is: every term that moved a component, then weight x raw = points.
+  const rows = [];
+  for (const [k, v] of Object.entries(s.derivation)){
+    const head = el('tr', {class: 'drv'},
+      el('td', {}, el('b', {text: k}), el('div', {class: 'flag', text: v.rule})),
+      el('td', {class: 'n mono', text: F.n(v.raw, 2)}),
+      el('td', {class: 'n mono', text: '× ' + v.weight}),
+      el('td', {class: 'n mono'}, el('b', {text: F.n(v.points, 1)})));
+    rows.push(head);
+    if (v.base) rows.push(el('tr', {class: 'term'}, el('td', {}, el('span', {class: 'flag', text: 'starts at ' + F.n(v.base, 2)})),
+      el('td', {class: 'n mono', text: F.n(v.base, 2)}), el('td', {}), el('td', {})));
+    for (const t of v.terms){
+      const bad = t.delta < 0;                            // a cost deduction is not a tick
+      rows.push(el('tr', {class: 'term'},
+        el('td', {}, el('span', {class: bad ? 'bad' : (t.on ? 'ok' : 'flag'), text: (bad ? '✗ ' : t.on ? '✓ ' : '· ') + t.label})),
+        el('td', {class: 'n mono', text: t.delta ? (t.delta > 0 ? '+' : '−') + F.n(Math.abs(t.delta), 2) : '0'}),
+        el('td', {}), el('td', {})));
+    }
+  }
+  rows.push(el('tr', {class: 'drv tot'}, el('td', {}, el('b', {text: 'total'})), el('td', {}), el('td', {}),
+    el('td', {class: 'n mono'}, el('b', {text: F.n(s.total, 1) + ' / 100'}))));
+  return el('table', {class: 'mini deriv'},
+    el('thead', {}, el('tr', {}, el('th', {text: 'Component, and the rule'}), el('th', {class: 'n', text: 'Raw'}), el('th', {class: 'n', text: 'Weight'}), el('th', {class: 'n', text: 'Points'}))),
+    el('tbody', {}, ...rows));
+}
+function profileChart(host, pr, p){
+  const bins = pr.hist; if (!bins.length) return;
+  const w = pr.width, n = bins.length, rowH = Math.max(7, Math.min(12, Math.round(380 / n)));
+  const W = 560, L = 64, R = 150, top = 12, plotH = n * rowH, H = plotH + top + 26;
+  const loEdge = bins[0][0], hiEdge = bins[n - 1][0] + w;
+  const yOf = price => top + (hiEdge - price) / (hiEdge - loEdge) * plotH;
+  const peak = Math.max(...bins.map(b => b[1]));
+  const xw = v => (W - L - R) * v / peak;
+  const svg = el('svg:svg', {viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': `Session volume profile for ${p.ticker} with its levels`});
+  svg.append(el('svg:rect', {x: L, y: yOf(pr.vah), width: W - L - R, height: Math.max(1, yOf(pr.val) - yOf(pr.vah)), class: 'va'}));
+  const total = bins.reduce((s, b) => s + b[1], 0);
+  bins.forEach(([lo, v], i) => {
+    const isPoc = lo <= pr.poc && pr.poc < lo + w;
+    const r = el('svg:rect', {x: L, y: yOf(lo + w) + 1, width: Math.max(0, xw(v)), height: Math.max(1, rowH - 2), rx: 2, class: 'bin' + (isPoc ? ' poc' : '')});
+    const hit = el('svg:rect', {x: L, y: yOf(lo + w), width: W - L - R, height: rowH, class: 'hit'});
+    hit.addEventListener('pointermove', () => { const rect = svg.getBoundingClientRect(); r.classList.add('hot'); showTip(host, (L + xw(v)) / W * rect.width, yOf(lo + w) / H * rect.height, [`${F.px(lo)} – ${F.px(lo + w)}`, ['volume', F.int(Math.round(v))], ['share of session', F.pct(v / total)], isPoc ? ['', 'POC'] : null].filter(Boolean)); });
+    hit.addEventListener('pointerleave', () => { r.classList.remove('hot'); hideTip(); });
+    svg.append(r, hit);
+    if (i % Math.max(1, Math.round(n / 8)) === 0) svg.append(el('svg:text', {x: L - 6, y: yOf(lo) - 1, class: 'tick', 'text-anchor': 'end', text: F.px(lo)}));
+  });
+  const labels = [];
+  const clampY = price => Math.max(top, Math.min(top + plotH, yOf(price)));
+  const mark = (price, cls, label, strong) => {
+    if (price == null || price < loEdge - 3 * w || price > hiEdge + 3 * w) return;
+    const y = clampY(price);
+    svg.append(el('svg:line', {x1: L, x2: W - R + 6, y1: y, y2: y, class: cls}));
+    labels.push({y, label, strong: !!strong});
+  };
+  const lv = pr.levels || [];
+  for (const l of lv){ if (l.name.startsWith('composite')) mark(l.price, 'comp', `${l.name} ${F.px(l.price)}`); }
+  for (const l of lv){ if (l.name.startsWith('prior') && !l.name.includes('POC')) mark(l.price, 'prior', `${l.name} ${F.px(l.price)}`); }
+  for (const l of lv){ if (l.name.startsWith('naked')) mark(l.price, 'naked', `${l.name.replace('naked POC', 'naked')} ${F.px(l.price)}`); }
+  for (const l of lv){ if (l.name.startsWith('today')) mark(l.price, 'dev', `${l.name} ${F.px(l.price)} (developing)`); }
+  for (const k of (D.prints.filter(x => x.ticker === p.ticker && !x.expired).map(x => x.strike))) if (k === p.strike) mark(k, 'k', `K ${F.px(k)}`);
+  if (p.plan){ mark(p.plan.invalidation, 'stop', `stop ${F.px(p.plan.invalidation)}`, true); if (p.plan.target) mark(p.plan.target.price, 'target', `target ${F.px(p.plan.target.price)}`, true); }
+  mark(pr.close, 'px', `close ${F.px(pr.close)}`, true);
+  // right-hand labels, pushed apart so none overlap
+  labels.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labels.length; i++) if (labels[i].y - labels[i - 1].y < 11) labels[i].y = labels[i - 1].y + 11;
+  for (let i = labels.length - 2; i >= 0; i--) if (labels[i + 1].y - labels[i].y < 11) labels[i].y = labels[i + 1].y - 11;
+  for (const lb of labels) svg.append(el('svg:text', {x: W - R + 10, y: lb.y + 4, class: 'lbl' + (lb.strong ? ' strong' : ''), text: lb.label}));
+  if (p.move_iv != null && p.spot != null){
+    const y1 = clampY(p.spot + p.move_iv), y2 = clampY(p.spot - p.move_iv), x = W - R + 2;
+    svg.append(el('svg:line', {x1: x, x2: x, y1, y2, class: 'sigma'}), el('svg:line', {x1: x - 3, x2: x + 3, y1, y2: y1, class: 'sigma'}), el('svg:line', {x1: x - 3, x2: x + 3, y1: y2, y2, class: 'sigma'}));
+  }
+  for (const h of pr.hvn) svg.append(el('svg:text', {x: L - 2, y: yOf(h) + 3, class: 'tick', 'text-anchor': 'end', text: 'H'}));
+  for (const l of pr.lvn) svg.append(el('svg:text', {x: L - 2, y: yOf(l) + 3, class: 'tick', 'text-anchor': 'end', text: 'L'}));
+  svg.append(el('svg:text', {x: L, y: H - 6, class: 'tick', text: `grid $${w} · ${pr.bins} bins · ${pr.minutes} regular-session minutes · ${pr.session} · bracket = ±1σ over five sessions by IV`}));
+  host.append(svg);
+}
+function devChart(host, pr){
+  const rows = (pr.today && pr.today.developing && pr.today.developing.length > 1) ? pr.today.developing : pr.developing; if (!rows || rows.length < 2) return;
+  const W = 560, H = 120, m = {t: 8, r: 70, b: 20, l: 50};
+  const vals = rows.flatMap(r => [r.poc, r.vah, r.val]).filter(v => v != null);
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const xs = i => m.l + i / (rows.length - 1) * (W - m.l - m.r), ys = v => m.t + (hi - v) / Math.max(1e-9, hi - lo) * (H - m.t - m.b);
+  const svg = el('svg:svg', {viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': 'Developing point of control through the session'});
+  const band = rows.map((r, i) => `${i ? 'L' : 'M'}${xs(i).toFixed(1)},${ys(r.vah).toFixed(1)}`).join(' ') + ' ' + rows.slice().reverse().map((r, i) => `L${xs(rows.length - 1 - i).toFixed(1)},${ys(r.val).toFixed(1)}`).join(' ') + ' Z';
+  svg.append(el('svg:path', {d: band, class: 'va'}), el('svg:path', {d: rows.map((r, i) => `${i ? 'L' : 'M'}${xs(i).toFixed(1)},${ys(r.poc).toFixed(1)}`).join(' '), class: 'line', style: 'stroke:var(--accent)'}));
+  svg.append(el('svg:text', {x: m.l - 6, y: ys(hi) + 4, class: 'tick', 'text-anchor': 'end', text: F.px(hi)}), el('svg:text', {x: m.l - 6, y: ys(lo) + 4, class: 'tick', 'text-anchor': 'end', text: F.px(lo)}));
+  svg.append(el('svg:text', {x: xs(0), y: H - 6, class: 'tick', text: rows[0].t}), el('svg:text', {x: xs(rows.length - 1), y: H - 6, class: 'tick', 'text-anchor': 'end', text: rows[rows.length - 1].t}));
+  const last = rows[rows.length - 1];
+  svg.append(el('svg:text', {x: xs(rows.length - 1) + 6, y: ys(last.poc) + 4, class: 'lbl strong', text: 'POC ' + F.px(last.poc)}));
+  const xh = el('svg:line', {x1: 0, x2: 0, y1: m.t, y2: H - m.b, class: 'xhair', visibility: 'hidden'});
+  const hit = el('svg:rect', {x: m.l, y: 0, width: W - m.l - m.r, height: H, class: 'hit'});
+  hit.addEventListener('pointermove', ev => { const rect = svg.getBoundingClientRect(); const px = (ev.clientX - rect.left) / rect.width * W; const i = Math.max(0, Math.min(rows.length - 1, Math.round((px - m.l) / (W - m.l - m.r) * (rows.length - 1)))); const r = rows[i]; xh.setAttribute('x1', xs(i)); xh.setAttribute('x2', xs(i)); xh.setAttribute('visibility', 'visible'); showTip(host, xs(i) / W * rect.width, 0, [r.t, ['POC', F.px(r.poc)], ['value area', `${F.px(r.val)} – ${F.px(r.vah)}`]]); });
+  hit.addEventListener('pointerleave', () => { xh.setAttribute('visibility', 'hidden'); hideTip(); });
+  svg.append(xh, hit);
+  host.append(svg);
+}
+function timelineChart(host, pr, nb){
+  const rows = pr.sessions; if (!rows || rows.length < 2) return;
+  const W = 560, H = 190, m = {t: 10, r: 70, b: 22, l: 50};
+  const vals = rows.flatMap(r => [r.hi, r.lo]).filter(v => v != null);
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const xs = i => m.l + i / (rows.length - 1) * (W - m.l - m.r), ys = v => m.t + (hi - v) / Math.max(1e-9, hi - lo) * (H - m.t - m.b);
+  const svg = el('svg:svg', {viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': 'Value area, point of control and close, last twenty sessions'});
+  for (const v of [lo, (lo + hi) / 2, hi]){ svg.append(el('svg:line', {x1: m.l, x2: W - m.r, y1: ys(v), y2: ys(v), class: 'grid'})); svg.append(el('svg:text', {x: m.l - 6, y: ys(v) + 4, class: 'tick', 'text-anchor': 'end', text: F.px(v)})); }
+  const band = rows.map((r, i) => `${i ? 'L' : 'M'}${xs(i).toFixed(1)},${ys(r.vah).toFixed(1)}`).join(' ') + ' ' + rows.slice().reverse().map((r, i) => `L${xs(rows.length - 1 - i).toFixed(1)},${ys(r.val).toFixed(1)}`).join(' ') + ' Z';
+  svg.append(el('svg:path', {d: band, class: 'va'}), el('svg:path', {d: rows.map((r, i) => `${i ? 'L' : 'M'}${xs(i).toFixed(1)},${ys(r.poc).toFixed(1)}`).join(' '), class: 'line', style: 'stroke:var(--accent)'}));
+  if (pr.composite){ for (const [k, cls] of [['vah', 'comp'], ['val', 'comp']]) svg.append(el('svg:line', {x1: m.l, x2: W - m.r, y1: ys(pr.composite[k]), y2: ys(pr.composite[k]), class: cls})); }
+  rows.forEach((r, i) => {
+    const c = el('svg:circle', {cx: xs(i), cy: ys(r.close), r: 4, class: 'dot', style: 'fill:var(--ink)'});
+    const hit = el('svg:rect', {x: xs(i) - 12, y: m.t, width: 24, height: H - m.t - m.b, class: 'hit'});
+    hit.addEventListener('pointermove', () => { const rect = svg.getBoundingClientRect(); showTip(host, xs(i) / W * rect.width, ys(r.close) / H * rect.height, [r.date, ['close', F.px(r.close)], ['POC', `${F.px(r.poc)} (${F.pct(r.poc_share, 0)})`], ['value area', `${F.px(r.val)} – ${F.px(r.vah)}`], ['range', `${F.px(r.lo)} – ${F.px(r.hi)}`]]); });
+    hit.addEventListener('pointerleave', hideTip);
+    svg.append(c, hit);
+  });
+  svg.append(el('svg:text', {x: xs(0), y: H - 6, class: 'tick', text: dlabel(rows[0].date)}), el('svg:text', {x: xs(rows.length - 1), y: H - 6, class: 'tick', 'text-anchor': 'end', text: dlabel(rows[rows.length - 1].date)}));
+  const half = (W - m.l - m.r) / Math.max(1, rows.length - 1) / 2;
+  regimeRibbon(svg, nb, rows.map((r, i) => ({date: r.date, x: xs(i) - half, w: half * 2})), H - m.b + 2, 5, host, W, H);
+  const last = rows[rows.length - 1];
+  svg.append(el('svg:text', {x: xs(rows.length - 1) + 7, y: ys(last.close) + 4, class: 'lbl strong', text: F.px(last.close)}));
+  if (pr.composite) svg.append(el('svg:text', {x: xs(rows.length - 1) + 7, y: ys(pr.composite.vah) + 4, class: 'lbl', text: 'comp VAH'}), el('svg:text', {x: xs(rows.length - 1) + 7, y: ys(pr.composite.val) + 4, class: 'lbl', text: 'comp VAL'}));
+  host.append(svg);
+}
+function planTiles(p){
+  // The six numbers the decision actually turns on, before any prose.
+  const e = p.edge, pl = p.plan, now = p.now || {}, ivr = ivRankFor(p), q = p.since;
+  const rr = pl && pl.rr != null ? pl.rr : null;
+  return el('div', {class: 'minitiles'},
+    tile('Entry', pl ? (pl.entry.startsWith('through') ? 'through ' + F.px(e.price) : F.px(e ? e.price : p.spot)) : '—',
+      pl ? pl.entry : ''),
+    tile('Stop', pl ? F.px(pl.invalidation) : '—', pl ? `${F.spct(pl.invalidation / p.spot - 1)} from here` : ''),
+    tile('Target', pl && pl.target ? F.px(pl.target.price) : '—',
+      pl && pl.target ? `${pl.target.name} · ${F.spct(pl.target.price / p.spot - 1)}` : 'no level the trade\'s way'),
+    tile('What it costs', now.spread_pct == null ? '—' : F.pct(now.spread_pct, 0) + ' spread',
+      `${ivr == null ? 'no IV rank' : 'IV rank ' + F.pct(ivr, 0)}${now.theta == null ? '' : ' · θ ' + F.n(now.theta, 2)}/day`,
+      {bad: now.spread_pct != null && now.spread_pct >= 0.05}),
+    tile('Since the print', q && q.now_pct != null ? F.spct(q.now_pct) : '—',
+      q && q.now_pct != null ? `high ${F.spct(q.max_pct, 0)} / low ${F.spct(q.min_pct, 0)}` : 'no minute bars',
+      {good: q && q.fav_pct > 0, bad: q && q.fav_pct < 0}),
+  );
+}
+function priorSweeps(p){
+  // Every buy-side sweep this name printed in the tracker window, and what the stock did after each.
+  // The record, not the score: this is the only out-of-sample read on the desk (SCORE_BACKTEST.md).
+  const rows = (D.tracker || []).filter(r => r.ticker === p.ticker)
+    .sort((a, b) => (a.session + a.time) < (b.session + b.time) ? 1 : -1);
+  const T5 = (D.track || {}).days || 5;
+  if (!rows.length) return el('div', {class: 'flag', text: `No buy-side sweep in ${p.ticker} in the last ${(D.track || {}).sessions || 25} sessions to compare this one against.`});
+  const done = rows.filter(r => r.complete);
+  const mean = xs => xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null;
+  const head = el('div', {class: 'minitiles'},
+    tile('Prior sweeps here', String(rows.length), `${done.length} have run the full ${T5} sessions`),
+    tile('Went their way', done.length ? F.pct(done.filter(r => r.last_fav > 0).length / done.length, 0) : '—',
+      done.length ? `${done.filter(r => r.last_fav > 0).length} of ${done.length}` : 'none completed yet',
+      {good: done.length >= 3 && done.filter(r => r.last_fav > 0).length / done.length > 0.5}),
+    tile('Mean move, their way', done.length ? F.spct(mean(done.map(r => r.last_fav))) : '—', `after ${T5} sessions`),
+    tile('Mean best / worst', done.length ? `${F.spct(mean(done.map(r => r.best)), 0)} / ${F.spct(mean(done.map(r => r.worst)), 0)}` : '—', 'water marks over the window'),
+  );
+  const body = rows.map(r => {
+    const tr = el('tr', {class: (r.complete ? '' : 'open ') + (r.id === p.id ? 'sel' : '')},
+      el('td', {class: 'sig'}, el('span', {class: 'mono', text: dlabel(r.session) + ' ' + r.time})),
+      el('td', {}, el('span', {class: 'dir ' + r.direction, text: r.direction})),
+      el('td', {}, el('span', {class: 'mono', text: `${r.cp} ${F.px(r.strike)} ${dlabel(r.expiry)}`})),
+      el('td', {class: 'n', text: F.money(r.premium)}),
+      el('td', {class: 'n', text: F.px(r.ref)}),
+      ...[0, 1, 2, 3, 4, 5].map(i => dayCell(r.path, i, r.direction)),
+      el('td', {class: 'n', text: F.spct(r.best, 0)}),
+      el('td', {class: 'n', text: F.spct(r.worst, 0)}));
+    if (BY_ID[r.id]) { tr.style.cursor = 'pointer'; tr.addEventListener('click', () => select(r.id)); }
+    return tr;
+  });
+  return el('div', {}, head,
+    el('div', {style: 'overflow-x:auto'}, el('table', {class: 'mini'},
+      el('thead', {}, el('tr', {}, ...['When', 'Way', 'Contract', 'Premium', 'Spot'].map(h => el('th', {text: h})),
+        ...['D0', 'D1', 'D2', 'D3', 'D4', 'D5'].map(h => el('th', {class: 'n', text: h})),
+        ...['Best', 'Worst'].map(h => el('th', {class: 'n', text: h})))),
+      el('tbody', {}, ...body))),
+    note(`Buy-side sweeps only, last ${(D.track || {}).sessions || 25} sessions, measured in the STOCK from the vendor's spot on each print — green is that print's way. D0 is its own session's close, so a print into a move starts away from zero; a row still open has fewer than ${T5} settled sessions. An option over the same window also pays theta and rides the IV change, so it is strictly worse than this. The selected print is highlighted; click any row still in the window to jump to it.`, 'How to read this table'));
+}
+function rankRow(label, v){ return [el('span', {class: 'flag', text: label}), el('span', {class: 'track'}, el('span', {class: 'fill', style: `display:block;width:${v == null ? 0 : Math.max(2, v * 100)}%`})), el('span', {class: 'mono', text: v == null ? '—' : F.pct(v, 0)})]; }
+function renderName(p){
+  const nb = nameOf(p), tech = nb.tech || {}, E = nb.earnings || {}, G = nb.guidance, Fb = nb.fund, TS = nb.tearsheet, pr = nb.profile, vg = nb.vol || {}, nw = nb.news || {}, s = p.score, now = p.now || {};
+  const prints = D.prints.filter(x => x.ticker === p.ticker);
+  const head = el('div', {class: 'namehead'}, el('span', {class: 'tk', text: p.ticker}), el('span', {class: 'dir ' + p.direction, text: p.direction}),
+    el('span', {class: 'sub', text: `${(nb.sector || '').toLowerCase().replace(/_/g, ' ')} · ${(nb.industry || '').toLowerCase().replace(/_/g, ' ')}`}),
+    el('span', {class: 'sub', text: `${p.spot_basis === 'live' ? 'last ' + F.px(p.spot) + ' live · ' : ''}close ${F.px(tech.close)} on ${tech.date || D.settled} · house expiry ${dlabel(nb.default_expiry)} monthly`}));
+  const plist = el('div', {class: 'printlist'}, ...prints.map(x => el('button', {'aria-pressed': String(x.id === p.id), onclick: () => select(x.id)},
+    `${dlabel(x.session)} ${x.time} · ${x.cp}${F.px(x.strike)} ${dlabel(x.expiry)} · ${typeShort(x.trade_type)} · ${SIDE[x.side] || x.side.toLowerCase()} → ${x.direction} · ${F.money(x.premium)} · ${F.n(x.score.total, 0)}`)));
+
+  // plan card
+  const e = p.edge_print, en = p.edge;   // e: geometry at the print (history) · en: the live edge the score and the plan run on
+  const tc = s.tech_checks, fc = s.fund_checks;
+  const pxHost = el('div', {class: 'chart-host'}); priceChart(pxHost, nb, p);
+  const chartLegend = nb.path ? el('div', {class: 'legend'},
+      el('span', {}, el('span', {class: 'key', style: 'border-color:var(--ink)'}), `${nb.path.step}-minute close`),
+      el('span', {}, el('span', {class: 'key', style: 'border-color:var(--slate)'}), 'the live edge'),
+      el('span', {}, el('span', {class: 'key', style: 'border-color:var(--crit)'}), 'stop'),
+      el('span', {}, el('span', {class: 'key', style: 'border-color:var(--good)'}), 'target'),
+      el('span', {}, el('span', {class: 'key', style: 'border-color:var(--bear)'}), 'swept strike'),
+      el('span', {}, el('span', {class: 'sw', style: 'background:var(--good)'}), 'a print — hover it'),
+      nb.tharp ? el('span', {}, el('span', {class: 'sw', style: 'background:var(--bull)'}), 'market type') : null) : el('div', {class: 'flag', text: 'no minute bars for the line'});
+  const detailRows = kv([
+      ['At the print', e ? `spot ${F.px(p.spot_print)} · nearest ${e.level} ${F.px(e.price)} · ${F.n(e.dist_atr, 2)} ATR${e.dev ? ` · developing VA ${F.px(e.dev.val)}–${F.px(e.dev.vah)} after ${e.dev.minutes} min` : ''}` : 'no profile at the print'],
+      ['Now', en ? `${p.spot_basis === 'live' ? 'last' : 'close'} ${F.px(p.spot)} · nearest ${en.level} ${F.px(en.price)} · ${F.n(en.dist_atr, 2)} ATR · ${en.status}${pr ? ' · ' + pr.where + ' value' : ''}` : '—'],
+      pr && pr.edge_coverage ? ['Edge specificity', `${pr.edge_coverage.n_edges} edges cover ${F.pct(pr.edge_coverage.at, 0)} of the 20-session range at "at", ${F.pct(pr.edge_coverage.near, 0)} at "near"`] : null,
+      ['1σ over five sessions', p.move_iv == null ? '—' : `$${F.n(p.move_iv, 2)} by IV · $${F.n(p.move_rv, 2)} by realised`],
+      ['Contract', `${p.right} ${F.px(p.strike)} exp ${p.expiry} · ${p.expired ? 'expired' : p.dte_now + ' sessions left'} · ${F.spct(p.strike_dist)} from close`],
+      ['Quote', now.bid == null ? (p.expired ? 'expired' : 'no quote') : `${F.px(now.bid)} × ${F.px(now.ask)} · mid ${F.px(now.mid)} · Δ ${F.n(now.delta, 2)} · θ ${F.n(now.theta, 2)}/day`],
+      ['Traded today', now.volume == null ? '—' : `${F.int(now.volume)} contracts in ${F.int(now.trades)} trades · VWAP ${F.px(now.vwap)} · ${F.px(now.day_lo)}–${F.px(now.day_hi)} · prior session ${F.int(now.prev_volume)}${now.day ? ' · ' + dlabel(now.day) : ''}`],
+      ['Printed', `${F.money(p.premium)} · ${F.int(p.size)} × ${F.px(p.price_print)} · ${typeShort(p.trade_type)} · ${SIDE[p.side] || p.side} · OI ${F.int(p.oi)}${p.opening ? ' · opening' : ''}`, true],
+      p.cluster ? ['Arrived with', `${p.cluster.n} ${p.direction} prints in ${p.ticker} between ${p.cluster.first} and ${p.cluster.last} · ${F.money(p.cluster.premium)} · ${p.cluster.bought} bought, ${p.cluster.n - p.cluster.bought} sold`, true] : null,
+      p.score.siblings ? ['Other prints, same name and side', `${p.score.siblings} more in the window`] : null,
+    ]);
+  const planCard = el('div', {class: 'card'}, el('h3', {text: 'The play'}),
+    el('div', {style: 'font-size:.95rem', text: setupSentence(p)}),
+    readout(p),
+    planTiles(p),
+    el('details', {class: 'ev'}, el('summary', {text: 'The numbers behind it'}), detailRows),
+    el('details', {class: 'ev'}, el('summary', {text: `Score ${F.n(s.total, 0)} / 100 — how it adds up`}),
+      s.derivation ? derivTable(s) : el('ul', {class: 'checks'},
+        ...Object.entries(tc.checks || {}).map(([k, v]) => el('li', {class: v ? 'ok' : '', text: k})),
+        ...Object.entries(fc || {}).map(([k, v]) => el('li', {class: v ? 'ok' : '', text: k}))),
+      el('p', {text: `Weights are judgement, not fitted — ${Object.entries(s.weights || {}).map(([k, v]) => v + ' ' + k).join(' / ')}. The edge, the cost and the burst terms are recomputed every cycle, so these move with the tape.`})),
+    note(D.evidence.plays), p.cluster ? note(D.evidence.cluster, 'What a burst of prints is worth') : null);
+
+  // the record, full width at the foot of the panel: the line with every sweep on it, then what
+  // those sweeps did next — the two things you read side by side when judging this one
+  const recordCard = el('div', {class: 'card'},
+    el('h3', {text: `${p.ticker}, and every sweep printed on it`}), pxHost, chartLegend,
+    el('h3', {style: 'margin-top:12px', text: 'What the last sweeps in this name did next'}), priorSweeps(p),
+    note(D.evidence.tracker));
+
+  // vol gauge card
+  const ivr = vg.iv_rank || {}, sk = vg.skew30, term = vg.term || [];
+  const bought = p.direction === 'BULL' ? 'call' : 'put';
+  const volCard = foldCard('Risk gauge on the option',
+    `IV ${F.vol(p.iv)}${ivr[bought] ? ' · rank ' + F.pct((ivr[bought] || {}).rank, 0) : ''}${sk ? ' · skew ' + F.sn(sk.skew, 1) : ''} · VIX ${F.n(T.vix)} vs model ${F.n(T.model_cc)}`,
+    el('div', {class: 'rankbar'},
+      ...rankRow(`IV rank, calls (${ivr.maturity || 30}d)`, (ivr.call || {}).rank),
+      ...rankRow(`IV rank, puts (${ivr.maturity || 30}d)`, (ivr.put || {}).rank)),
+    el('div', {class: 'flag', text: ivr.call ? `calls IV ${F.n(ivr.call.iv)} in a ${F.n(ivr.call.lo)}–${F.n(ivr.call.hi)} window · puts ${F.n((ivr.put || {}).iv)} in ${F.n((ivr.put || {}).lo)}–${F.n((ivr.put || {}).hi)} · as of ${ivr.date}` : (vg.iv_rank_error ? 'IV rank unavailable: ' + vg.iv_rank_error : 'IV rank unavailable')}),
+    kv([
+      ['Skew, nearest 30d', sk ? `25Δ put ${F.n(sk.p25)} − 25Δ call ${F.n(sk.c25)} = ${F.sn(sk.skew)} pts (${dlabel(sk.expiry)}, ${sk.dte}s) · ${sk.skew > 0 ? 'puts dearer' : 'calls dearer'}${(bought === 'put' && sk.skew >= 5) || (bought === 'call' && sk.skew <= -3) ? ' — against the side bought' : ''}` : 'no liquid expiry near 30 days'],
+      ['The swept contract', `IV ${F.vol(p.iv)}${p.iv_basis === 'print' ? ' at the print' : ' now'} · ${(() => { const t = term.find(x => x.expiry === p.expiry); return t ? `ATM ${F.n(t.atm)} on that expiry` : 'no ATM read on that expiry'; })()} · IV / realised-20 ${F.n(p.iv_rv, 2)}`],
+      ['Realised 10 / 20 / 60', `${F.vol(tech.rv10)} / ${F.vol(tech.rv20)} / ${F.vol(tech.rv60)}`],
+      ['Index', `VIX ${F.n(T.vix)} vs model ${F.n(T.model_cc)} → ${T.heavy}`],
+    ]),
+    term.length ? el('div', {style: 'overflow-x:auto'}, el('table', {class: 'mini'}, el('thead', {}, el('tr', {}, ...['Expiry', 'DTE', 'ATM', '25Δ call', '25Δ put', 'Skew'].map((h, i) => el('th', {class: i ? 'n' : '', text: h})))),
+      el('tbody', {}, ...term.slice(0, 8).map(t => el('tr', {}, el('td', {class: 'mono', text: dlabel(t.expiry)}), el('td', {class: 'n', text: t.dte}), el('td', {class: 'n', text: F.n(t.atm)}), el('td', {class: 'n', text: F.n(t.c25)}), el('td', {class: 'n', text: F.n(t.p25)}), el('td', {class: 'n', text: F.sn(t.skew)})))))) : el('div', {class: 'flag', text: vg.term_error ? 'term structure unavailable: ' + vg.term_error : 'no liquid expiries in the term structure'}),
+    note(D.evidence.vol));
+
+  // market type — the regime overlay, as words
+  const th = nb.tharp, thm = T.tharp;
+  const regimeCard = foldCard('Market type · Van Tharp',
+    th ? `${p.ticker} ${th.type_6} · SQN ${F.n(th.sqn, 2)}${thm ? ' · SPY ' + thm.type_6 : ''}` : 'no market type',
+    th ? kv([
+      [p.ticker, `${th.type_6} (${th.type}) · Market SQN ${F.n(th.sqn, 2)} · ATR% ${F.n(th.atr_pct, 2)} at rank ${F.n(th.atr_rank, 0)} of its 756-day range · ${th.run} session${th.run === 1 ? '' : 's'} in this band · as of ${dlabel(th.date)}`],
+      ['Last 252 sessions', Object.entries(th.share).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${F.pct(v, 0)}`).join(' · ')],
+      thm ? ['SPY, the same day', `${thm.type_6} · SQN ${F.n(thm.sqn, 2)} · ATR% rank ${F.n(thm.atr_rank, 0)}`] : null,
+      ['Worth here', th.direction_3 === 'sideways'
+        ? 'the richer vol-premium band — watch what the option costs, not the direction'
+        : `nothing for direction: the cut is null in every band`, true],
+    ]) : el('div', {class: 'flag', text: 'no market type — the band needs a 100-day ATR and 500 ranked days of history'}),
+    el('div', {class: 'legend'},
+      el('span', {}, el('span', {class: 'sw', style: 'background:var(--bull)'}), 'bull'),
+      el('span', {}, el('span', {class: 'sw', style: 'background:var(--slate)'}), 'sideways'),
+      el('span', {}, el('span', {class: 'sw', style: 'background:var(--bear)'}), 'bear'),
+      el('span', {class: 'flag', text: 'solid = volatile'})),
+    note(D.evidence.regime));
+
+  // catalyst card
+  const nx = E.next, ls = E.last;
+  const catCard = foldCard('Catalysts', s.catalyst_why,
+    el('div', {}, nx ? el('span', {}, (!p.expired && nx.sessions_away <= p.dte_now) ? el('span', {class: 'pill acc', text: 'inside the contract'}) : null, el('span', {class: 'flag', text: ` next report ${nx.date} (${nx.timing || '?'}) · ${nx.sessions_away} sessions away${nx.verified ? ' · confirmed by the company' : ' · UNCONFIRMED — the vendor\'s placeholder, it moves as the quarter approaches'}`})) : el('span', {class: 'flag', text: 'no report date on file — the calendar is only as fresh as its last pull'})),
+    ls ? el('div', {class: 'flag', text: `last report ${ls.date}, ${ls.sessions_ago} sessions ago · EPS ${F.n(ls.eps_actual, 2)} vs ${F.n(ls.eps_estimate, 2)} est · ${ls.beat == null ? '' : ls.beat ? 'beat' : 'miss'}`}) : null,
+    G ? el('div', {}, el('span', {class: 'pill note', text: G.vs_consensus == null ? G.label : G.vs_consensus > 0 ? 'guidance above consensus' : G.vs_consensus < 0 ? 'guidance below consensus' : 'guidance in line'}), el('span', {class: 'flag', text: ` ${G.session} · ${G.sessions_ago} sessions ago`}), el('div', {class: 'flag', text: G.headline})) : el('div', {class: 'flag', text: 'no guidance line in the Benzinga cache'}),
+    el('div', {}, el('b', {text: `${nw.n == null ? '—' : nw.n} headlines in ${nw.days || 7} days`}), ...(nw.headlines || []).map(h => el('div', {class: 'flag', text: `${h.ts} · ${h.title}`})), nw.error ? el('div', {class: 'flag red', text: 'news unavailable: ' + nw.error}) : null),
+    note(D.evidence.catalyst));
+
+  // fundamentals card
+  const fundCard = foldCard('Fundamentals',
+    Fb ? `composite ${F.pct(Fb.composite, 0)}${TS ? ' · tear sheet ' + F.n(TS.score, 0) + ' ' + TS.band : ''}` : 'not in the panel',
+    Fb ? el('div', {class: 'rankbar'}, ...rankRow('composite', Fb.composite), ...rankRow('profitability', Fb.profitability), ...rankRow('earnings value', Fb.earnings_value), ...rankRow('payout', Fb.payout)) : el('div', {class: 'flag', text: 'no row in the cross-sectional panel (foreign filers and some names are outside it)'}),
+    Fb ? el('div', {class: 'flag', text: `percentile within ${F.int(Fb.n_universe)} names, month ${Fb.month} · ${Fb.sector || ''}`}) : null,
+    TS ? el('div', {}, el('b', {text: `Tear sheet ${F.n(TS.score, 0)} · ${TS.band}`}), el('span', {class: 'flag', text: ` as of ${TS.generated} · ${Object.entries(TS.buckets).map(([k, v]) => `${k} ${F.n(v, 0)}`).join(' · ')}`}), ...(TS.flags || []).map(f => el('div', {class: 'flag red', text: '• ' + f.text}))) : el('div', {class: 'flag', text: 'no tear sheet pulled — /fundamentals adds one'}),
+    note(D.evidence.fund));
+
+  // technicals card
+  const techCard = foldCard('Technicals at the close',
+    `${tc.n ? tc.passed + '/' + tc.n + ' with the ' + p.direction + ' read' : '—'} · RSI ${F.n(tech.rsi14, 0)} · ADX ${F.n(tech.adx, 0)} · ATR ${F.px(tech.atr14)}`,
+    el('ul', {class: 'checks'}, ...Object.entries(tc.checks || {}).map(([k, v]) => el('li', {class: v ? 'ok' : '', text: `${k} for the ${p.direction} read`}))),
+    kv([
+      ['MA stack', tech.stack || '—', true],
+      ['Gap to SMA200', F.spct(tech.gap200)],
+      ['EMA26 vs SMA100', tech.cross_age_now == null ? '—' : `${tech.ema_above_now ? 'above' : 'below'} · crossed ${tech.cross_age_now} sessions ago`],
+      ['At the print', p.ma && p.ma.cross_age != null ? `${p.ma.aligned ? 'aligned' : 'against'} · age ${p.ma.cross_age}${p.ma.fresh_aligned ? ' · FRESH ALIGNED CROSS — the grid\'s negative cell' : ''}` : '—', true],
+      ['RSI14 · ADX', `${F.n(tech.rsi14)} · ${F.n(tech.adx)} (+DI ${F.n(tech.pdi)} / −DI ${F.n(tech.mdi)})`],
+      ['Bollinger', `width ${F.n(tech.bb_width, 3)} · ${F.pct(tech.bb_width_pct, 0)} pct · %B ${F.n(tech.bb_pctb, 2)}`],
+      ['ATR14', `${F.px(tech.atr14)} = ${F.pct(tech.atr14 / tech.close)} of price`],
+      ['Volume vs 20-day', F.n(tech.vol_ratio, 2) + '×'],
+    ]),
+    note(D.evidence.tech));
+
+  // profile card
+  let profCard;
+  if (!pr) profCard = el('div', {class: 'card'}, el('h3', {text: 'Session profile'}), el('p', {class: 'empty', text: 'No minute bars pulled for this name (built with --no-minutes).'}));
+  else if (pr.error) profCard = el('div', {class: 'card'}, el('h3', {text: 'Session profile'}), el('p', {class: 'empty', text: 'Minute pull failed: ' + pr.error}));
+  else {
+    const host = el('div', {class: 'chart-host'}); profileChart(host, pr, p);
+    const thin = pr.poc_share != null && pr.poc_share < 0.07;
+    const levels = el('div', {class: 'levels'},
+      el('div', {}, el('span', {text: 'POC '}), el('b', {text: F.px(pr.poc)}), el('span', {text: ` holds ${F.pct(pr.poc_share)}${thin ? ' — thin, treat the VA edges as the levels' : ''}`})),
+      el('div', {}, el('span', {text: 'VA '}), el('b', {text: `${F.px(pr.val)} – ${F.px(pr.vah)}`}), el('span', {text: ` · ${F.pct(pr.va_width_pct, 0)} pct width`})),
+      el('div', {}, el('span', {text: 'VWAP '}), el('b', {text: F.px(pr.vwap)})),
+      el('div', {}, el('span', {text: 'Range '}), el('b', {text: `${F.px(pr.lo)} – ${F.px(pr.hi)}`})),
+      el('div', {}, el('span', {text: 'Close '}), el('b', {text: F.px(pr.close)}), el('span', {text: ` ${pr.where} its value area`})),
+      el('div', {}, el('span', {text: 'HVN '}), el('b', {text: pr.hvn.map(F.px).join(' · ') || '—'})),
+      el('div', {}, el('span', {text: 'LVN '}), el('b', {text: pr.lvn.map(F.px).join(' · ') || '—'})),
+      pr.bimodal ? el('div', {}, el('span', {text: '2nd shelf '}), el('b', {text: F.px(pr.poc2)}), el('span', {text: ` (${F.pct(pr.poc2_share)}) — two distributions, an unvalidated cut`})) : null,
+      el('div', {}, el('span', {text: 'Prior '}), el('b', {text: `POC ${F.px(pr.prior.poc)} · VA ${F.px(pr.prior.val)} – ${F.px(pr.prior.vah)} · H/L ${F.px(pr.prior.hi)} / ${F.px(pr.prior.lo)}`})),
+      pr.composite ? el('div', {}, el('span', {text: `Composite ${pr.composite.n}s `}), el('b', {text: `VA ${F.px(pr.composite.val)} – ${F.px(pr.composite.vah)} · POC ${F.px(pr.composite.poc)} (${F.pct(pr.composite.poc_share)})`})) : null,
+      el('div', {}, el('span', {text: 'Naked POCs '}), el('b', {text: pr.naked.length ? pr.naked.map(x => `${F.px(x.poc)} (${dlabel(x.date)})`).join(' · ') : 'none in ' + pr.n_sessions + ' sessions'})),
+    );
+    const dev = el('div', {class: 'chart-host'}); devChart(dev, pr);
+    const tl = el('div', {class: 'chart-host'}); timelineChart(tl, pr, nb);
+    const binsTbl = el('table', {}, el('thead', {}, el('tr', {}, el('th', {text: 'Bin'}), el('th', {class: 'n', text: 'Volume'}), el('th', {class: 'n', text: 'Share'}))),
+      el('tbody', {}, ...pr.hist.slice().reverse().map(([lo, v]) => el('tr', {}, el('td', {class: 'mono', text: `${F.px(lo)} – ${F.px(lo + pr.width)}`}), el('td', {class: 'n', text: F.int(Math.round(v))}), el('td', {class: 'n', text: F.pct(v / pr.volume)})))));
+    const tblWrap = el('div', {class: 'hidden-table', hidden: ''}, binsTbl);
+    const btn = el('button', {class: 'tbl', 'aria-expanded': 'false', text: 'Show bins as table'});
+    btn.addEventListener('click', () => { const open = btn.getAttribute('aria-expanded') === 'true'; btn.setAttribute('aria-expanded', String(!open)); tblWrap.hidden = open; btn.textContent = open ? 'Show bins as table' : 'Hide table'; });
+    profCard = foldCard(`Session profile · ${pr.session}`,
+      `POC ${F.px(pr.poc)} · VA ${F.px(pr.val)}–${F.px(pr.vah)} · close ${F.px(pr.close)} ${pr.where} value`, host,
+      el('div', {class: 'legend'}, el('span', {}, el('span', {class: 'sw', style: 'background:var(--accent)'}), 'POC bin'), el('span', {}, el('span', {class: 'sw', style: 'background:var(--bar)'}), 'volume at price'), el('span', {}, el('span', {class: 'sw', style: 'background:var(--band)'}), '70% value area'),
+        el('span', {}, el('span', {class: 'key', style: 'border-color:var(--s1)'}), 'composite VA'), el('span', {}, el('span', {class: 'key', style: 'border-color:var(--s2)'}), 'prior session'), el('span', {}, el('span', {class: 'key', style: 'border-color:var(--slate)'}), 'naked POC'),
+        el('span', {}, el('span', {class: 'key', style: 'border-color:var(--crit)'}), 'stop'), el('span', {}, el('span', {class: 'key', style: 'border-color:var(--good)'}), 'target'), el('span', {}, el('span', {class: 'key', style: 'border-color:var(--bear)'}), 'swept strike'), el('span', {}, el('span', {class: 'key', style: 'border-color:var(--ink)'}), 'close')),
+      levels, el('div', {class: 'controls'}, btn), tblWrap,
+      el('h3', {style: 'margin-top:6px', text: pr.today ? `Today ${pr.today.session}, developing — POC ${F.px(pr.today.poc)} · VA ${F.px(pr.today.val)}–${F.px(pr.today.vah)} · last ${F.px(pr.today.last)} ${pr.today.where} value · ${pr.today.minutes} min, as of ${pr.today.asof}` : 'Developing POC, every 15 minutes'}), dev,
+      el('h3', {style: 'margin-top:6px', text: 'Last twenty sessions: value area, POC, close, composite VA'}), tl,
+      note(D.evidence.edge));
+  }
+  $('#name-body').replaceChildren(head, plist, el('div', {class: 'grid2', style: 'margin-top:12px'}, el('div', {style: 'display:flex;flex-direction:column;gap:14px;min-width:0'}, planCard, profCard), el('div', {style: 'display:flex;flex-direction:column;gap:14px;min-width:0'}, volCard, regimeCard, catCard, fundCard, techCard)), el('div', {style: 'margin-top:14px'}, recordCard));
+  $('#name .sub').textContent = `${prints.length} print${prints.length === 1 ? '' : 's'} in the window`;
+}
+
+// ---------------------------------------------------------------- lots
+function renderLots(){
+  const host = $('#lots-grid');
+  host.replaceChildren();
+  if (!D.lots.length) host.append(el('p', {class: 'empty', text: 'No lots in positions.json. Add one and the exit monitor marks it every 15 minutes in regular hours; the read here uses its last mark.'}));
+  for (const q of D.lots){
+    const lm = q.live || q.last_mark || {}, rd = q.read;
+    const verdictPill = rd ? el('span', {class: 'pill ' + (rd.verdict === 'SELL' ? 'crit' : rd.verdict === 'TRIM' ? 'warn' : 'good'), text: rd.verdict}) : el('span', {class: 'pill note', text: q.status});
+    host.append(el('div', {class: 'card'},
+      el('div', {class: 'namehead'}, el('span', {class: 'tk', text: q.ticker}), el('span', {class: 'mono', text: `${q.right} ${F.px(q.strike)} exp ${q.expiry} × ${q.qty}`}), q.direction ? el('span', {class: 'dir ' + q.direction, text: q.direction}) : null, verdictPill),
+      rd && rd.reasons.length ? el('ul', {class: 'checks'}, ...rd.reasons.map(([k, why]) => el('li', {class: rd.verdict === 'HOLD' ? 'ok' : '', text: why + (q.evidence && q.evidence[k] ? ' — ' + q.evidence[k] : '')}))) : (rd ? el('div', {class: 'flag', text: 'no exit rule has fired'}) : null),
+      kv([
+        ['Entered', `${q.entry_ts} at ${F.px(q.entry)} · spot ${F.px(q.entry_spot)} · IV ${F.vol(q.entry_iv)}`],
+        [q.live ? 'Marked now' : 'Last mark', lm.polled_at || q.live ? `${(lm.polled_at || D.generated).slice(0, 16).replace('T', ' ')} · mid ${F.px(lm.mid)} (${F.spct(lm.ret_mid, 0)}) · P&L $${F.n(lm.pnl, 0)} · ${F.n(lm.dte, 0)} dte` : 'never marked'],
+        ['IV', lm.iv == null ? '—' : `${F.vol(lm.iv)} (${F.spct(lm.iv_rel, 0)} vs entry) · IV/RV ${F.n(lm.iv_rv, 2)} · Δ ${F.n(lm.delta, 2)} · θ ${F.n(lm.theta, 2)}`],
+        q.plan ? ['Plan now', `stop ${F.px(q.plan.invalidation)} · ${q.plan.target ? 'target ' + q.plan.target.name + ' ' + F.px(q.plan.target.price) : 'no target level'} · R/R ${F.n(q.plan.rr, 2)}`] : null,
+        ['LSMC verdict', lm.model_verdict || '—'],
+        q.status !== 'open' && lm.fired ? ['Signals at last mark', lm.fired, true] : null,
+      ]),
+      q.error ? el('p', {class: 'flag red', text: 'live mark failed: ' + q.error}) : null,
+      q.note ? el('p', {class: 'flag', text: q.note}) : null));
+  }
+  $('#ev-lots').textContent = D.evidence.lots;
+}
+
+// ---------------------------------------------------------------- footer
+function renderFooter(){
+$('#foot').replaceChildren(
+  note(D.evidence.sizing, 'Sizing'),
+  note('It does not price an order — Alpaca is the historical lane and every quote here is for structure; the number that reaches an order comes from a live Robinhood call made then. The score is a checklist with judgement weights, not a measured edge.', 'What this page does not do'),
+  el('details', {class: 'ev'}, el('summary', {text: 'Sources'}), el('ul', {},
+    el('li', {text: `Prints: data/badge_flow/, the vendor badge population the alerter screens, ${D.sources.badge_flow}; screened by research/quantdata/sweep_alerts.screen with the deployed unit's arguments; direction is contract type × aggressor side.`}),
+    el('li', {text: 'Profiles: Alpaca 1-minute raw regular-session bars, research/volume_profile — session, developing-at-the-print and composite value areas, naked POCs; grid from relative daily range over 252 sessions.'}),
+    el('li', {text: 'Option now: Alpaca indicative snapshot at the last close. IV rank, term structure and skew: Quant Data qd_get_iv_rank (252 sessions, 30-day maturity) and qd_get_term_structure. News: qd_get_news_articles, 7 days.'}),
+    el('li', {text: `Vol model: ${D.sources.vol_model}, model row ${T.model_date}; VIX from Cboe to ${T.vix_date || '—'}; TimesFM beside it.`}),
+    el('li', {text: `Earnings: ${D.sources.earnings} (Robinhood calendar, ingested). Guidance: ${D.sources.guidance || '—'} (Benzinga via Alpaca news). Fundamentals: ${D.sources.panel || 'no panel'}; tear sheets pulled for ${(D.sources.tearsheets || []).join(', ') || 'none'}.`}),
+    el('li', {text: `Lots: ${D.sources.positions}, marked by research/option_exit/exit_monitor.py; exit-rule records from data/option_exit/real_marks_arms.parquet.`}),
+  )),
+  el('p', {text: LIVE ? 'Live: research/desk/serve.py rebuilds this page on a loop; the earnings calendar, the vol model and the panel refresh on their own schedules.' : 'Snapshot: python research/desk/build.py then republish out/desk/index.html to this artifact; python research/desk/serve.py runs it live on localhost.'}),
+);
+}
+
+// ---------------------------------------------------------------- stamps
+function hhmm(iso){ return iso ? String(iso).slice(11, 16) : '—'; }
+function renderBanner(){
+  const b = $('#banner');
+  if (LIVE){ b.hidden = true; return; }
+  b.replaceChildren('FROZEN SNAPSHOT — built ' + String((D.stamps || {}).built || D.generated).slice(0, 16).replace('T', ' ') + ' ET. This link is no longer republished. The live desk runs on the droplet and rebuilds every 60 seconds: ', el('code', {text: 'ssh -N -L 8086:127.0.0.1:8086 root@192.241.254.230'}), ' then ', el('code', {text: 'http://127.0.0.1:8086/index.html'}), '.');
+  b.hidden = false;
+}
+function renderStamps(){
+  const S = D.stamps || {}, now = Date.now();
+  const ageMin = iso => iso ? (now - new Date(iso).getTime()) / 60000 : null;
+  const chip = (label, val, stale, title) => el('span', {class: 'stamp' + (stale ? ' stale' : ''), title: title || ''}, label + ' ', el('b', {text: val}));
+  const rth = (() => { const d = new Date(); const h = d.getUTCHours() * 60 + d.getUTCMinutes(); const et = (h - 240 + 1440) % 1440; const wd = d.getUTCDay(); return wd >= 1 && wd <= 5 && et >= 570 && et <= 965; })();
+  const items = [
+    el('span', {class: 'stamp' + (D.live && LIVE ? ' live' : ''), text: D.live && LIVE ? 'LIVE' : D.live ? 'SNAPSHOT of a live build' : 'SNAPSHOT'}),
+    chip('built', hhmm(S.built), D.live && rth && ageMin(S.built) > 5, 'when this payload was assembled'),
+    S.prints ? chip('tape', hhmm(S.prints), rth && ageMin(S.prints) > 10, "today's prints, from Quant Data") : chip('tape', S.prints_error ? 'error' : 'cached sessions', !!S.prints_error, S.prints_error || 'no live session'),
+    chip('quotes', hhmm(S.quotes), rth && ageMin(S.quotes) > 10, 'option snapshots, Alpaca indicative'),
+    S.spots ? chip('spots', hhmm(S.spots), rth && ageMin(S.spots) > 10, 'latest trades, Alpaca IEX') : null,
+    chip('minutes', S.profiles ? String(S.profiles).slice(5) : '—', false, 'last minute bar in the profiles — Alpaca SIP, consolidated volume but 15 minutes delayed on this plan; the live spot is IEX'),
+    chip('IV · skew', hhmm(S.vol_gauge), ageMin(S.vol_gauge) > 60, 'Quant Data term structure and IV rank, cached up to 30 min'),
+    chip('news', hhmm(S.news), ageMin(S.news) > 60, 'Quant Data headlines, cached up to 30 min'),
+    chip('model', S.model_date ? String(S.model_date).slice(5) : '—', S.model_date < D.settled, 'vol model row; daily after the close'),
+    chip('VIX', S.vix_date ? String(S.vix_date).slice(5) : '—', S.vix_date < D.settled, 'Cboe file; daily after the close'),
+    chip('calendar', S.calendar_pulled ? String(S.calendar_pulled).slice(0, 10) : '—', S.calendar_age_days != null && S.calendar_age_days > 7, 'earnings calendar last pulled (Robinhood, via Claude)'),
+    chip('panel', S.panel_month || '—', false, 'fundamentals panel month'),
+    chip('guidance', S.guidance_last || '—', false, 'last guidance session in the cache'),
+  ].filter(Boolean);
+  $('#stamps').replaceChildren(...items);
+}
+
+// ---------------------------------------------------------------- render everything, and keep it fresh
+function renderAll(){
+  T = D.tape; BY_ID = Object.fromEntries(D.prints.map(p => [p.id, p]));
+  renderHeader(); renderBanner(); renderStamps(); renderPlays(); renderTrack(); renderTape(); renderPrintsMeta(); renderTable(); renderLots(); renderFooter();
+  const first = (state.sel && BY_ID[state.sel]) ? state.sel : (D.plays[0] || (visible()[0] || D.prints[0] || {}).id);
+  if (first) select(first);
+}
+renderAll();
+if (LIVE){
+  let lastStamp = D.generated;
+  const freshen = () => fetch(LIVE_URL, {cache: 'no-cache'})
+    .then(r => (r.status === 304 ? null : r.ok ? r.json() : null))
+    .then(fresh => { if (!fresh || !fresh.prints || fresh.generated === lastStamp) return; lastStamp = fresh.generated; D = fresh; hideTip(); renderAll(); })
+    .catch(() => {});
+  setInterval(freshen, 20000);          // a 304 costs nothing; the loop writes every ~90 s
+  setInterval(renderStamps, 30000);
+}
+})();
+</script>

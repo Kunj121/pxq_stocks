@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Out-of-sample accrual for the sideways 4/4 vol gap. Spec frozen in research/desk/VOL_PREREG.md.
+
+      cp research/desk/com.pxq.voloos.plist ~/Library/LaunchAgents/
+      launchctl load ~/Library/LaunchAgents/com.pxq.voloos.plist     # arm
+      launchctl unload ~/Library/LaunchAgents/com.pxq.voloos.plist   # pause
+
+  Runs once per weekday at 16:40 local (CST) = 17:40 ET, after the close and after the
+  daily bars settle. The run is idempotent: it logs only prints it has not seen, and fills
+  an outcome only when the 5th forward session has settled, so a missed day costs nothing
+  but a day's delay -- the next run catches up.
+
+  The venv python is invoked directly rather than through a shell script: macOS TCC refuses
+  /bin/bash from a scheduler when the script lives under ~/Downloads.
+
+  This job is expected to run for ~2 years (VOL_PREREG.md, Stopping rule). It writes to
+  out/desk/vol_oos.parquet, which is append-only by design.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.pxq.voloos</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/kunjshah/Downloads/pxq_stocks/.venv/bin/python</string>
+        <string>/Users/kunjshah/Downloads/pxq_stocks/research/desk/vol_oos.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/kunjshah/Downloads/pxq_stocks</string>
+
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>40</integer></dict>
+        <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>40</integer></dict>
+        <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>40</integer></dict>
+        <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>40</integer></dict>
+        <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>40</integer></dict>
+    </array>
+
+    <key>RunAtLoad</key>
+    <false/>
+
+    <key>StandardOutPath</key>
+    <string>/Users/kunjshah/Downloads/pxq_stocks/out/desk/vol_oos.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/kunjshah/Downloads/pxq_stocks/out/desk/vol_oos.err</string>
+</dict>
+</plist>

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Keeps the premium-desk tunnel open: localhost:8086 on this Mac -> 127.0.0.1:8086 on the droplet,
+  where premium-desk.service serves the page. The droplet binds to its own loopback only (that box
+  has no firewall and already exposes 8000), so this forward is the only way in.
+
+  Install:
+      cp research/desk/com.pxq.desktunnel.plist ~/Library/LaunchAgents/
+      launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pxq.desktunnel.plist
+
+  It authenticates with ~/.ssh/id_ed25519, whose passphrase must be in the login Keychain or this
+  job fails silently at login with "Permission denied (publickey)". Put it there once:
+      ssh-add --apple-use-keychain ~/.ssh/id_ed25519
+  ~/.ssh/config carries UseKeychain so ssh reads it without an agent.
+
+  KeepAlive restarts the forward whenever it drops — sleep, a dropped link, a droplet reboot.
+  ServerAliveInterval/CountMax (in ~/.ssh/config) make a wedged link die within 90s so KeepAlive
+  can notice; ExitOnForwardFailure makes it exit rather than sit there with no forward.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.pxq.desktunnel</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/ssh</string>
+        <string>-N</string>
+        <string>-o</string>
+        <string>ConnectTimeout=20</string>
+        <string>-L</string>
+        <string>8086:127.0.0.1:8086</string>
+        <string>pxq-droplet</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>20</integer>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/pxq-desk-tunnel.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/pxq-desk-tunnel.log</string>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>
