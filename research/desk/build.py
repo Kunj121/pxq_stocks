@@ -68,6 +68,11 @@ from backtest.client import AlpacaClient                   # noqa: E402
 from backtest.data import _last_settled_date, load_bars    # noqa: E402
 from research.technicals.technicals import indicators      # noqa: E402
 from research.tharp_regime.tharp import classify as tharp_classify   # noqa: E402
+try:
+    from research.regime_detection import hmm_core as H                  # noqa: E402
+except Exception as _ex:                                                 # the lane degrades, the desk does not
+    H = None
+    _HMM_IMPORT_ERROR = str(_ex)[:120]
 from research.volume_profile.profile import (              # noqa: E402
     _hist, _snap, dense, developing, load_minutes, nodes, session_levels, session_table, value_area,
 )
@@ -192,6 +197,17 @@ EVIDENCE = {
             "volatility overpaid: realised ran at 93% of the implied paid, in all 12 cycles (SIGNAL_EXITS.md §1); "
             "a high IV rank and a steep skew on the side you are buying raise that cost. VIX against the model "
             "is the index version of the same gauge (VOL_MODEL.md §4)."),
+    "hmm": ("The vol model on the name is a two-state hidden Markov model on its own daily log returns with the "
+            "state means pinned at zero, so it can only tell a calm variance from a stressed one, never a "
+            "direction (HMM.md). It is refit after each close on the whole history and filtered to the last "
+            "close; the forecast is the mixture variance over the next five sessions, annualised, which is the "
+            "realised leg the IV tile divides by. It earned the slot on single names only: on NVDA and AMD it "
+            "beats RiskMetrics EWMA and 22-day realised as a one-day forecast out of sample (Diebold-Mariano "
+            "t -1.9 / -2.2 against EWMA, -3.8 / -3.7 against realised, 2019-2026), because a name's vol "
+            "arrives as a spike that snaps back faster than EWMA decays. On SPY, QQQ, XLK, XLE and XLU it "
+            "LOSES to EWMA, so it is not used on the index. Stress minus calm next-day return is null on "
+            "every ticker tried, and the filtered state flips 20-30 times a year, so read the probability, "
+            "not the label."),
     "regime": ("Van Tharp's market type, reconstructed from his stated spec (Market SQN = 10 x the 100-day daily "
                "Sharpe for direction; ATR% in its own 756-day percentile for volatility) — he published no paper, so "
                "the bear-band edges and the lookback are assumptions (THARP.md). It is a DESCRIPTOR here and nothing "
@@ -244,6 +260,12 @@ _SETTLED: dict = {}      # (sym, width, settled) -> the complete-session profile
 _EDGES: dict = {}        # (print id, width, settled) -> the edge at the print, fixed once computed
 _DAILY: dict = {}        # (tickers, settled) -> the daily panel with its technicals
 _THARP: dict = {}        # (tickers, settled) -> Van Tharp market-type labels over the long history
+_LONG: dict = {}         # (tickers, settled) -> the long daily closes the Tharp lane loaded, reused by the HMM
+_HMM: dict = {}          # (sym, settled) -> the HMM block, fitted once per settled session
+HMM_RESTARTS = 4                   # random starts on a name's first fit; later sessions warm-start from the last fit
+HMM_MAX_ITER = 300
+HMM_MIN_SESSIONS = 500             # a two-state fit on less history than this is not worth showing
+HMM_GAP_DAYS = 30                  # a hole in the sessions longer than this is a halt; the fit starts after it
 _COUNTS: dict = {}       # (last cached session, n) -> screened prints per session
 _MINUTES: dict = {}      # (sym, settled) -> the settled minute frame, loaded once per session through the cache layer
 SLOW_TTL_MIN = 30                  # minutes before the vol gauge and the news are re-pulled for a name
@@ -573,11 +595,13 @@ def tharp_panel(tickers: list[str], asof: str) -> dict[str, pd.DataFrame]:
         print(f"  tharp panel unavailable: {str(ex)[:120]}", file=sys.stderr)
         _THARP[key] = out
         return {}
+    closes: dict[str, pd.Series] = {}
     for sym, g in f.groupby(level="symbol"):
         d = g.droplevel("symbol").copy()
         d.index = _naive_dates(d.index)
         d = d.sort_index()
         d = d[d.index <= asof]
+        closes[str(sym)] = d["close"].astype(float)
         try:
             lab = tharp_classify(d[["high", "low", "close"]])
         except Exception:
@@ -585,7 +609,91 @@ def tharp_panel(tickers: list[str], asof: str) -> dict[str, pd.DataFrame]:
         if len(lab):
             out[sym] = lab
     _THARP[key] = out
+    _LONG[key] = closes
     return dict(out)
+
+
+def long_closes(tickers: list[str], asof: str) -> dict[str, pd.Series]:
+    """The daily closes `tharp_panel` loaded for these names; call it after that panel."""
+    return dict(_LONG.get((tuple(sorted(set(tickers))), asof), {}))
+
+
+def hmm_block(sym: str, close: pd.Series | None, settled: str, horizon: int = HORIZON) -> dict | None:
+    """The name's own two-state, zero-mean HMM on daily log returns, and its vol forecast over the hold.
+
+    Fitted once per settled session on the name's whole daily history (Baum-Welch, HMM.md), warm-started
+    from the previous fit kept in the cache file, then filtered to the last close.  `vol5` is the mixture
+    variance over the next `horizon` sessions, annualised — the realised leg the page sets beside the
+    implied.  Validated on single names only: on NVDA and AMD it beats EWMA and 22-day realised as a
+    one-day forecast (DM t about -2 / -4); on SPY, QQQ and the sector ETFs it LOSES to EWMA.  Never a
+    direction: the means are pinned at zero and stress minus calm is null on every ticker tried.
+    """
+    if H is None:
+        return {"error": "hmm_core unavailable: " + globals().get("_HMM_IMPORT_ERROR", "")}
+    key = (sym, settled)
+    if key in _HMM:
+        return _HMM[key]
+    if close is None or len(close) < HMM_MIN_SESSIONS:
+        return None
+    close = close[close.index <= settled].dropna()
+    close = close[close > 0]
+    #: A halt or a relisting (NBIS is Yandex after two dark years) leaves a gap in the sessions and flat
+    #: bars either side of it; the history before the gap is another security, and a run of zero returns
+    #: collapses one state to zero variance. Fit from the last gap longer than HMM_GAP_DAYS only.
+    gaps = close.index.to_series().diff() > pd.Timedelta(days=HMM_GAP_DAYS)
+    if gaps.any():
+        close = close[close.index >= gaps[gaps].index[-1]]
+    r = np.log(close).diff().dropna()
+    r = r[np.isfinite(r)]
+    if len(r) < HMM_MIN_SESSIONS or (r == 0).mean() > 0.2:
+        return None
+    CACHE.mkdir(parents=True, exist_ok=True)
+    path = CACHE / f"{sym}.json"
+    data = {}
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text())
+        except Exception:
+            data = {}
+    ent = data.get("hmm") or {}
+    warm = None
+    if ent.get("params"):
+        try:
+            pp = ent["params"]
+            warm = (np.array(pp["pi"]), np.array(pp["A"]), np.array(pp["var"]))
+        except Exception:
+            warm = None
+    vals = r.to_numpy(float)
+    if ent.get("fit_on") == settled and warm is not None:
+        pi, A, var = warm                                  # today's fit is on disk already (a restarted loop)
+    else:
+        pi, A, var, _ = H.fit(vals, restarts=1 if warm is not None else HMM_RESTARTS, warm=warm,
+                              rng=np.random.default_rng(H.SEED), max_iter=HMM_MAX_ITER)
+        data["hmm"] = {"fit_on": settled, "params": {"pi": pi.tolist(), "A": A.tolist(), "var": var.tolist()}}
+        path.write_text(json.dumps(_clean(data)))
+    if not (np.all(np.isfinite(pi)) and np.all(np.isfinite(A)) and np.all(np.isfinite(var)) and var.min() > 0):
+        data.pop("hmm", None)                              # never warm-start from a broken fit
+        path.write_text(json.dumps(_clean(data)))
+        _HMM[key] = None
+        return None
+    alpha, _, _ = H.forward(H.emission(vals, var), pi, A)
+    p_hi = alpha[:, -1]
+    var1, varh = H.horizon_variance(alpha[-1], A, var, horizon)
+    label = p_hi > 0.5
+    run = 1
+    while run < len(label) and label[-1 - run] == label[-1]:
+        run += 1
+    hist = r.index[-COUNT_SESSIONS:]
+    block = {
+        "fit_on": settled, "n": int(len(r)), "first": r.index[0].strftime("%Y-%m-%d"),
+        "p_stress": float(p_hi[-1]), "state": "stress" if label[-1] else "calm", "run": int(run),
+        "vol_calm": float(np.sqrt(var[0] * YEAR)), "vol_stress": float(np.sqrt(var[-1] * YEAR)),
+        "stay_calm": float(A[0, 0]), "stay_stress": float(A[-1, -1]),
+        "vol1": float(np.sqrt(var1 * YEAR)), "vol5": float(np.sqrt(varh * YEAR)), "horizon": horizon,
+        "history": [{"date": d.strftime("%Y-%m-%d"), "p": float(v)} for d, v in zip(hist, p_hi[-COUNT_SESSIONS:])],
+    }
+    _HMM[key] = block
+    return block
 
 
 def tharp_block(lab: pd.DataFrame | None, sessions: int = COUNT_SESSIONS) -> dict | None:
@@ -1477,6 +1585,7 @@ def build(asof: str | None = None, n_sessions: int = 3, minutes: bool = True, na
     daily = daily_panel(tickers + track_names + ["SPY"], settled_session)        # complete bars only; the in-progress bar never enters a moving average
     spy = daily.pop("SPY", None)
     tharp = tharp_panel(tickers + ["SPY"], settled_session)                      # market type, on its own long history
+    closes = long_closes(tickers + ["SPY"], settled_session)                      # the same bars, for the name's HMM
     earn = pd.read_parquet(EARNINGS)
     earn["date"] = pd.to_datetime(earn["date"])
     guid = pd.read_parquet(GUIDANCE) if GUIDANCE.is_file() else pd.DataFrame(columns=["symbol", "session"])
@@ -1543,6 +1652,7 @@ def build(asof: str | None = None, n_sessions: int = 3, minutes: bool = True, na
             "tearsheet": tearsheet_block(sym),
             "news": news, "vol": vol,
             "tharp": tharp_block(tharp.get(sym)),
+            "hmm": hmm_block(sym, closes.get(sym), settled_session),
             "sector": psym["sector"].iloc[0], "industry": psym["industry"].iloc[0],
             "default_expiry": default_expiry(asof),
             "spot_live": live_spot.get(sym),
@@ -1568,6 +1678,8 @@ def build(asof: str | None = None, n_sessions: int = 3, minutes: bool = True, na
         pr = nb.get("profile") if isinstance(nb.get("profile"), dict) and "error" not in (nb.get("profile") or {}) else None
         spot = nb.get("spot_live") or (pr or {}).get("last_px") or tech.get("close")
         rv20, atr = tech.get("rv20"), tech.get("atr14")
+        hmm = nb.get("hmm") if isinstance(nb.get("hmm"), dict) and "error" not in (nb.get("hmm") or {}) else None
+        vol_hmm5 = hmm["vol5"] if hmm else None
         iv_print = _f(p["impliedVolatility"]) / 100 if _f(p["impliedVolatility"]) else None
         snap = now.get(p["occ"]) or {}
         iv_now = snap.get("iv")
@@ -1594,6 +1706,7 @@ def build(asof: str | None = None, n_sessions: int = 3, minutes: bool = True, na
             "opening": bool(p["isOpeningPosition"]), "trade_type": p["tradeType"], "money": p["moneyness.moneyType"],
             "sector": p["sector"], "occ": p["occ"], "now": snap or None, "iv_basis": "now" if iv_now else "print",
             "iv": iv, "rv20": rv20, "iv_rv": (iv / rv20) if iv and rv20 else None,
+            "vol_hmm5": vol_hmm5, "iv_hmm": (iv / vol_hmm5) if iv and vol_hmm5 else None, "move_hmm": move(spot, vol_hmm5),
             "spot": spot, "spot_basis": "live" if nb.get("spot_live") else ("minute" if (pr or {}).get("last_px") else "close"),
             "move_iv": move(spot, iv), "move_rv": move(spot, rv20),
             "strike_dist": (float(p["strikePrice"]) / spot - 1) if spot else None,

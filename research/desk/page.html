@@ -381,7 +381,7 @@ function planLines(p){
     ['Invalidation', `${F.px(pl.invalidation)} (${F.px(pl.risk)} of risk)`],
     ['Target', pl.target ? `${pl.target.name} ${F.px(pl.target.price)} (${F.px(pl.reward)} of reward)` : 'no level beyond spot in the loaded profiles'],
     ['Reward / risk', pl.rr == null ? '—' : F.n(pl.rr, 2)],
-    ['1σ over five sessions', p.move_iv == null ? '—' : `$${F.n(p.move_iv, 2)} by IV · $${F.n(p.move_rv, 2)} by realised`],
+    ['1σ over five sessions', p.move_iv == null ? '—' : `$${F.n(p.move_iv, 2)} by IV · $${F.n(p.move_rv, 2)} by realised-20${p.move_hmm == null ? '' : ' · $' + F.n(p.move_hmm, 2) + ' by the vol model'}`],
   ];
 }
 
@@ -417,7 +417,7 @@ function readout(p){
       {good: tc.n && tc.passed === tc.n, bad: tc.n && tc.passed <= 1}),
     tile('Market type (Tharp)', th ? th.type_6 : '—', th ? `SQN ${F.n(th.sqn, 2)} · ATR% ${F.n(th.atr_rank, 0)}` : 'not enough history'),
     tile('IV', p.iv == null ? '—' : F.vol(p.iv),
-      `${ivr == null ? 'no rank' : 'rank ' + F.pct(ivr, 0)}${sk == null ? '' : ' · skew ' + F.sn(sk, 1)}${p.iv_rv ? ' · ' + F.n(p.iv_rv, 2) + '× realised' : ''}`,
+      `${ivr == null ? 'no rank' : 'rank ' + F.pct(ivr, 0)}${sk == null ? '' : ' · skew ' + F.sn(sk, 1)}${p.iv_hmm ? ' · ' + F.n(p.iv_hmm, 2) + '× the vol model' : (p.iv_rv ? ' · ' + F.n(p.iv_rv, 2) + '× realised' : '')}`,
       {bad: ivr != null && ivr >= 0.7}),
     tile('Option volume', now.volume == null ? '—' : F.int(now.volume),
       now.volume == null ? (p.expired ? 'expired' : 'no bar yet') :
@@ -1001,7 +1001,7 @@ function renderName(p){
       ['At the print', e ? `spot ${F.px(p.spot_print)} · nearest ${e.level} ${F.px(e.price)} · ${F.n(e.dist_atr, 2)} ATR${e.dev ? ` · developing VA ${F.px(e.dev.val)}–${F.px(e.dev.vah)} after ${e.dev.minutes} min` : ''}` : 'no profile at the print'],
       ['Now', en ? `${p.spot_basis === 'live' ? 'last' : 'close'} ${F.px(p.spot)} · nearest ${en.level} ${F.px(en.price)} · ${F.n(en.dist_atr, 2)} ATR · ${en.status}${pr ? ' · ' + pr.where + ' value' : ''}` : '—'],
       pr && pr.edge_coverage ? ['Edge specificity', `${pr.edge_coverage.n_edges} edges cover ${F.pct(pr.edge_coverage.at, 0)} of the 20-session range at "at", ${F.pct(pr.edge_coverage.near, 0)} at "near"`] : null,
-      ['1σ over five sessions', p.move_iv == null ? '—' : `$${F.n(p.move_iv, 2)} by IV · $${F.n(p.move_rv, 2)} by realised`],
+      ['1σ over five sessions', p.move_iv == null ? '—' : `$${F.n(p.move_iv, 2)} by IV · $${F.n(p.move_rv, 2)} by realised-20${p.move_hmm == null ? '' : ' · $' + F.n(p.move_hmm, 2) + ' by the vol model'}`],
       ['Contract', `${p.right} ${F.px(p.strike)} exp ${p.expiry} · ${p.expired ? 'expired' : p.dte_now + ' sessions left'} · ${F.spct(p.strike_dist)} from close`],
       ['Quote', now.bid == null ? (p.expired ? 'expired' : 'no quote') : `${F.px(now.bid)} × ${F.px(now.ask)} · mid ${F.px(now.mid)} · Δ ${F.n(now.delta, 2)} · θ ${F.n(now.theta, 2)}/day`],
       ['Traded today', now.volume == null ? '—' : `${F.int(now.volume)} contracts in ${F.int(now.trades)} trades · VWAP ${F.px(now.vwap)} · ${F.px(now.day_lo)}–${F.px(now.day_hi)} · prior session ${F.int(now.prev_volume)}${now.day ? ' · ' + dlabel(now.day) : ''}`],
@@ -1029,10 +1029,10 @@ function renderName(p){
     note(D.evidence.tracker));
 
   // vol gauge card
-  const ivr = vg.iv_rank || {}, sk = vg.skew30, term = vg.term || [];
+  const ivr = vg.iv_rank || {}, sk = vg.skew30, term = vg.term || [], hm = nb.hmm && !nb.hmm.error ? nb.hmm : null;
   const bought = p.direction === 'BULL' ? 'call' : 'put';
   const volCard = foldCard('Risk gauge on the option',
-    `IV ${F.vol(p.iv)}${ivr[bought] ? ' · rank ' + F.pct((ivr[bought] || {}).rank, 0) : ''}${sk ? ' · skew ' + F.sn(sk.skew, 1) : ''} · VIX ${F.n(T.vix)} vs model ${F.n(T.model_cc)}`,
+    `IV ${F.vol(p.iv)}${ivr[bought] ? ' · rank ' + F.pct((ivr[bought] || {}).rank, 0) : ''}${sk ? ' · skew ' + F.sn(sk.skew, 1) : ''}${hm ? ' · vol model ' + F.vol(hm.vol5) + ' over 5s' : ''} · VIX ${F.n(T.vix)} vs model ${F.n(T.model_cc)}`,
     el('div', {class: 'rankbar'},
       ...rankRow(`IV rank, calls (${ivr.maturity || 30}d)`, (ivr.call || {}).rank),
       ...rankRow(`IV rank, puts (${ivr.maturity || 30}d)`, (ivr.put || {}).rank)),
@@ -1041,11 +1041,12 @@ function renderName(p){
       ['Skew, nearest 30d', sk ? `25Δ put ${F.n(sk.p25)} − 25Δ call ${F.n(sk.c25)} = ${F.sn(sk.skew)} pts (${dlabel(sk.expiry)}, ${sk.dte}s) · ${sk.skew > 0 ? 'puts dearer' : 'calls dearer'}${(bought === 'put' && sk.skew >= 5) || (bought === 'call' && sk.skew <= -3) ? ' — against the side bought' : ''}` : 'no liquid expiry near 30 days'],
       ['The swept contract', `IV ${F.vol(p.iv)}${p.iv_basis === 'print' ? ' at the print' : ' now'} · ${(() => { const t = term.find(x => x.expiry === p.expiry); return t ? `ATM ${F.n(t.atm)} on that expiry` : 'no ATM read on that expiry'; })()} · IV / realised-20 ${F.n(p.iv_rv, 2)}`],
       ['Realised 10 / 20 / 60', `${F.vol(tech.rv10)} / ${F.vol(tech.rv20)} / ${F.vol(tech.rv60)}`],
+      ['Vol model (HMM)', hm ? `${F.vol(hm.vol5)} over ${hm.horizon} sessions · ${F.vol(hm.vol1)} next session · IV / model ${F.n(p.iv_hmm, 2)} · P(stress) ${F.pct(hm.p_stress, 0)}, ${hm.state} for ${hm.run} session${hm.run === 1 ? '' : 's'} · states ${F.vol(hm.vol_calm)} / ${F.vol(hm.vol_stress)} · fit ${hm.fit_on} on ${hm.n} sessions` : (nb.hmm && nb.hmm.error ? nb.hmm.error : 'not enough history for a two-state fit')],
       ['Index', `VIX ${F.n(T.vix)} vs model ${F.n(T.model_cc)} → ${T.heavy}`],
     ]),
     term.length ? el('div', {style: 'overflow-x:auto'}, el('table', {class: 'mini'}, el('thead', {}, el('tr', {}, ...['Expiry', 'DTE', 'ATM', '25Δ call', '25Δ put', 'Skew'].map((h, i) => el('th', {class: i ? 'n' : '', text: h})))),
       el('tbody', {}, ...term.slice(0, 8).map(t => el('tr', {}, el('td', {class: 'mono', text: dlabel(t.expiry)}), el('td', {class: 'n', text: t.dte}), el('td', {class: 'n', text: F.n(t.atm)}), el('td', {class: 'n', text: F.n(t.c25)}), el('td', {class: 'n', text: F.n(t.p25)}), el('td', {class: 'n', text: F.sn(t.skew)})))))) : el('div', {class: 'flag', text: vg.term_error ? 'term structure unavailable: ' + vg.term_error : 'no liquid expiries in the term structure'}),
-    note(D.evidence.vol));
+    note(D.evidence.vol), note(D.evidence.hmm, 'The vol model on the name'));
 
   // market type — the regime overlay, as words
   const th = nb.tharp, thm = T.tharp;

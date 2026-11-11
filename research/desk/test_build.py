@@ -298,3 +298,66 @@ def test_a_same_direction_burst_scores_and_a_sold_one_scores_half():
 
     # it is a component, not a gate: a burst cannot make a sold print or an edgeless one a play
     assert not B.score_print(_row(side="BID", cluster={"n": 4, "bought": 0, "premium": 9e6, "span_min": 3}), nb, at)["is_play"]
+
+
+def _two_regime_closes(n_calm=700, n_stress=150, seed=3):
+    rng = np.random.default_rng(seed)
+    r = np.concatenate([rng.normal(0, 0.010, n_calm), rng.normal(0, 0.035, n_stress), rng.normal(0, 0.010, n_calm)])
+    idx = pd.bdate_range("2018-01-02", periods=len(r))
+    return pd.Series(100 * np.exp(np.cumsum(r)), index=idx)
+
+
+def test_hmm_core_recovers_two_vols_with_zero_means():
+    close = _two_regime_closes()
+    r = np.log(close).diff().dropna().to_numpy()
+    pi, A, var, ll = B.H.fit(r, restarts=3, max_iter=200)
+    vols = np.sqrt(var)
+    assert 0.008 < vols[0] < 0.012 and 0.028 < vols[1] < 0.042      # calm then stress, ordered by variance
+    assert A[0, 0] > 0.95 and A[1, 1] > 0.9                           # both states sticky
+    one_day, five_day = B.H.horizon_variance(np.array([0.0, 1.0]), A, var, 5)
+    assert var[0] < five_day < one_day <= var[1] + 1e-12              # from stress, the mix decays towards calm
+
+
+def test_hmm_block_forecast_sits_between_the_states_and_is_cached(tmp_path, monkeypatch):
+    monkeypatch.setattr(B, "CACHE", tmp_path)
+    B._HMM.clear()
+    close = _two_regime_closes()
+    settled = close.index[-1].strftime("%Y-%m-%d")
+    blk = B.hmm_block("TEST", close, settled)
+    assert blk and blk["fit_on"] == settled and blk["n"] == len(close) - 1
+    assert blk["vol_calm"] < blk["vol5"] < blk["vol_stress"]
+    assert blk["state"] == "calm" and blk["p_stress"] < 0.5           # the series ends in the calm regime
+    assert 0.12 < blk["vol_calm"] < 0.20 and 0.40 < blk["vol_stress"] < 0.70   # annualised
+    assert len(blk["history"]) == B.COUNT_SESSIONS
+    on_disk = __import__("json").loads((tmp_path / "TEST.json").read_text())["hmm"]
+    assert on_disk["fit_on"] == settled and len(on_disk["params"]["var"]) == 2
+    # a second call in the same session is the memory cache, and a new session warm-starts from the file
+    assert B.hmm_block("TEST", close, settled) is blk
+    nxt = close.index[-1] + pd.offsets.BDay(1)
+    close2 = pd.concat([close, pd.Series([close.iloc[-1] * 1.004], index=[nxt])])
+    blk2 = B.hmm_block("TEST", close2, nxt.strftime("%Y-%m-%d"))
+    assert blk2["fit_on"] == nxt.strftime("%Y-%m-%d") and abs(blk2["vol_calm"] - blk["vol_calm"]) < 0.01
+
+
+def test_hmm_block_refuses_short_history_and_degrades_without_the_core(tmp_path, monkeypatch):
+    monkeypatch.setattr(B, "CACHE", tmp_path)
+    B._HMM.clear()
+    short = _two_regime_closes(n_calm=100, n_stress=50)
+    assert B.hmm_block("SHORT", short, short.index[-1].strftime("%Y-%m-%d")) is None
+    assert B.hmm_block("NONE", None, "2026-01-02") is None
+    monkeypatch.setattr(B, "H", None)
+    assert "error" in B.hmm_block("X", short, "2026-01-02")
+
+
+def test_hmm_block_fits_after_a_halt_and_refuses_a_flat_tape(tmp_path, monkeypatch):
+    monkeypatch.setattr(B, "CACHE", tmp_path)
+    B._HMM.clear()
+    close = _two_regime_closes()                                    # 1550 sessions
+    # two dark years in the middle, then a relisting: the fit must use only the sessions after the gap
+    idx = list(close.index[:600]) + list(pd.bdate_range(close.index[600] + pd.Timedelta(days=730), periods=len(close) - 600))
+    halted = pd.Series(close.to_numpy(), index=pd.DatetimeIndex(idx))
+    blk = B.hmm_block("HALT", halted, halted.index[-1].strftime("%Y-%m-%d"))
+    assert blk and blk["n"] == len(close) - 600 - 1 and blk["first"] == halted.index[601].strftime("%Y-%m-%d")   # the first RETURN after the gap
+    assert all(np.isfinite(blk[k]) for k in ("p_stress", "vol5", "vol_calm", "vol_stress"))
+    flat = pd.Series(100.0, index=pd.bdate_range("2018-01-02", periods=900))   # a dead tape: nothing to fit
+    assert B.hmm_block("FLAT", flat, flat.index[-1].strftime("%Y-%m-%d")) is None

@@ -141,6 +141,7 @@ after seven days; re-create it with CronCreate). The banner on the link says so.
 | IV rank, skew, term, news | every 30 min per name (`--slow-ttl`) | Quant Data, cached in `out/desk/cache/<SYM>.json` |
 | daily bars, technicals | once per settled session | Alpaca; the in-progress bar never enters a moving average |
 | vol model, VIX | daily after the close | `vol_model.py` — not in the loop |
+| vol model on the name (HMM) | once per settled session, in the loop | `hmm_block` fits `research/regime_detection/hmm_core.py` on the name's history from 2018, warm-started from `out/desk/cache/<SYM>.json`; the IV tile's realised leg (HMM.md) |
 | earnings calendar | before each season | Robinhood MCP via Claude, then `earnings.merge()` — **cannot be scripted**; the stamp goes amber after 7 days |
 | guidance, fundamentals panel | daily / monthly jobs | their own pipelines |
 
@@ -200,6 +201,7 @@ is transient decompression rather than retention.
 
 ```bash
 rsync -az --exclude='__pycache__' research/desk root@192.241.254.230:/opt/premium-desk/research/
+rsync -az research/regime_detection/hmm_core.py root@192.241.254.230:/opt/premium-desk/research/regime_detection/   # the name's vol model
 ssh root@192.241.254.230 'systemctl restart premium-desk'
 ```
 
