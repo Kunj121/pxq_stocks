@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime
@@ -84,6 +85,44 @@ CONTEXT_PREMIUM = 100_000
 #: Sessions of prior flow used to judge recurrence. 0 disables the context pull.
 LOOKBACK_SESSIONS = 5
 
+#: Micro E-mini S&P 500 (/MES) multiplier: $5 per index point, against $50 for
+#: the full-size /ES. The micro is what makes this hedge expressible at all at
+#: these sizes — a single /ES is ~$340k of notional, more than most alerts.
+MES_MULT = 5.0
+
+#: SPX from SPY. SPY tracks 1/10th of the index and the ratio drifts with
+#: dividends and tracking error, so this is an approximation of a few points on
+#: ~6,800 — well inside the rounding of a fractional contract count.
+SPX_PER_SPY = 10.0
+
+#: Budget the hedge is sized against, i.e. what you would actually spend on the
+#: option. Contracts = floor(budget / cost per contract). This is a *sizing*
+#: parameter and not a screen: it changes the hedge quantity, never whether an
+#: alert fires.
+HEDGE_BUDGET = 5_000.0
+
+#: Routing types the hedge line refuses to size. Every one of these breaks the
+#: assumption the arithmetic rests on — that the print describes a standalone
+#: long option whose delta is the position's delta.
+#:
+#:   MULTI_*_COB   one leg of a spread. The aggressor side describes that leg,
+#:                 not the position, so the real delta could be anything, near
+#:                 zero included. `format_alert` already says to trust
+#:                 `direction` less here; a hedge quantity would be a number
+#:                 dressed up as knowledge.
+#:   AUCT          an auction fill, not a swept order.
+#:
+#: Matched as a prefix for the MULTI family rather than listing `MULTI_AUTO_COB`
+#: alone: `MULTI_COB` and `MULTI_ISO_COB` are the same mechanism, and a new
+#: vendor value in that family should be excluded by default, not silently sized.
+HEDGE_EXCLUDED_TYPES = ("AUCT",)
+HEDGE_EXCLUDED_PREFIXES = ("MULTI",)
+
+#: Beta older than this is called out in the alert. Beta is estimated over 120
+#: sessions and drifts; a number from three months ago is not wrong so much as
+#: unaccountable, and the alert should say so rather than present it flat.
+BETA_STALE_DAYS = 45
+
 #: Volume / prior open interest. The vendor's `volume` is today's contract
 #: volume and `openInterest` is the prior session's close, so the ratio is a
 #: like-for-like "how much of today's trade is new". Bands are read, not law:
@@ -93,6 +132,17 @@ VOL_OI_EXTREME = "investigate"
 #: Open interest of zero is not a huge ratio, it is a contract that did not
 #: exist yesterday. Division would give inf and hide the more useful fact.
 VOL_OI_NEW = "new strike"
+
+#: ISO prints get a "monitor closely" line tagging the desk's monitors; nothing
+#: else is tagged. Lots this many days or more to expiry say so in the line. An
+#: ISO lot may be held overnight, but only with the hedge on.
+MONITOR_DTE = 30
+MONITOR_NAME = "Hemil Patel"
+#: Slack member id (U…) for the tag. Without it the name prints as plain text
+#: and Slack sends no notification — the bot lacks users:read to look it up.
+MONITOR_ID_ENV = "SLACK_MONITOR_USER"
+#: Extra Slack member ids tagged on ISO prints only (Mukesh).
+ISO_MONITOR_IDS = ("U0CPV3VUT0S",)
 
 #: Where fired alerts are recorded. Gitignored with the rest of `data/`.
 #: This doubles as the dedup ledger — one artefact, so a restart cannot replay
@@ -242,6 +292,7 @@ def prepare(flow: pd.DataFrame) -> pd.DataFrame:
 def screen(flow: pd.DataFrame, premium_floor: float = PREMIUM_FLOOR,
            delta_band: tuple[float, float] = (DELTA_MIN, DELTA_MAX),
            dte_band: tuple[float, float] = (0.0, float("inf")),
+           iso_dte_max: float | None = None,
            min_vol_oi: float = 0.0, min_oi: int = 0,
            call_side: str = "any",
            contract_types: tuple[str, ...] = (),
@@ -262,9 +313,17 @@ def screen(flow: pd.DataFrame, premium_floor: float = PREMIUM_FLOOR,
     about whether the print is a real signal — a position-sizing rule has no
     business suppressing an alert. Pass it explicitly if you want it.
 
-    `min_vol_oi` treats a zero-OI contract as passing any threshold: it is the
-    freshest thing on the tape, and dropping it for an undefined ratio would
-    invert the filter's intent.
+    **Zero open interest never passes**, whatever the flags say. A contract
+    nobody held at the prior close is a strike with no history to read the
+    print against, and it was asked for as a gate rather than a floor: not
+    something a deployment can switch off by leaving `min_oi` at zero. A
+    *missing* open interest is unknown rather than zero and is let through,
+    by this and by every floor below.
+
+    `min_vol_oi` has no new-strike exemption any more. It used to let a
+    zero-OI contract past any ratio floor as the freshest thing on the tape;
+    with the gate above, that contract cannot alert at all, so the exemption
+    would only have contradicted it.
 
     `contract_types` keeps only CALL or only PUT; `sides` keeps only the named
     aggressor sides; `trade_types` keeps only the named routing types (`ISO`,
@@ -290,6 +349,10 @@ def screen(flow: pd.DataFrame, premium_floor: float = PREMIUM_FLOOR,
     thing relatively; use the absolute form to pin one expiry cycle and the
     relative form for a rolling window.
 
+    `iso_dte_max`, when set, replaces the top of `dte_band` for ISO prints
+    only: the short-dated cap applies to everything else, while ISO may run
+    further out (2026-12-05: weeklies only, "for ISO it can be longer").
+
     `signal_min` / `signal_max` bound **when the print happened** — the date
     the signal was given, not the date it expires. Both accept `YYYY-MM-DD` or
     `YYYY-MM-DD HH:MM`, read as Eastern. A bare date on `signal_max` means the
@@ -297,11 +360,8 @@ def screen(flow: pd.DataFrame, premium_floor: float = PREMIUM_FLOOR,
     `signal_min=signal_max="2026-09-22"` selects that whole session instead of
     nothing, which is what anyone typing one date means.
 
-    `min_oi` is the separate, blunter statement that a contract with no prior
-    open interest should not alert at all. It is applied on its own and is NOT
-    subject to that exemption — the two would otherwise contradict each other,
-    and an explicit floor should win over an exemption built into a different
-    filter. Open interest is an integer, so "greater than 1" is `min_oi=2`.
+    `min_oi` is the stricter, opt-in floor above the gate. Open interest is
+    an integer, so "greater than 1" is `min_oi=2`.
     """
     if not len(flow):
         return flow
@@ -310,13 +370,18 @@ def screen(flow: pd.DataFrame, premium_floor: float = PREMIUM_FLOOR,
 
     lo, hi = delta_band
     dte_lo, dte_hi = dte_band
+    if iso_dte_max is not None:
+        dte_hi = flow["tradeType"].eq("ISO").map({True: iso_dte_max, False: dte_hi})
     hit = ((flow["premium"] >= premium_floor)
            & flow["absdelta"].between(lo, hi)
            & flow["direction"].notna()
-           & flow["dte"].between(dte_lo, dte_hi))
+           & flow["dte"].ge(dte_lo) & flow["dte"].le(dte_hi)
+           # The zero-OI gate. Unconditional, and not the same test as the
+           # floor below: a null here is unknown and passes, where a literal
+           # zero never does.
+           & (flow["openInterest"].fillna(-1) != 0))
     if min_vol_oi > 0:
-        new_strike = flow["openInterest"].fillna(-1) == 0
-        hit &= (flow["vol_oi"] >= min_vol_oi) | new_strike
+        hit &= flow["vol_oi"] >= min_vol_oi
     if min_oi > 0:
         # A null open interest is unknown, not zero, so it is not silently
         # treated as failing a floor it was never measured against.
@@ -450,7 +515,116 @@ def _fields(row) -> dict:
     return dict(row)                      # Series or mapping
 
 
-def format_alert(row) -> str:
+def spx_level(session: str) -> float | None:
+    """SPX, approximated as the last SPY print x 10.
+
+    Uses the QD feed the watcher already authenticates against rather than
+    adding an index subscription. Returns None when the pull fails — the hedge
+    line is then omitted, which is the correct behaviour: a hedge sized off a
+    guessed index level is worse than no hedge line at all.
+    """
+    try:
+        bars = F.stock_bars("SPY", session, period="ONE_HOUR")
+    except QuantDataError:
+        return None
+    if not len(bars) or "closePrice" not in bars:
+        return None
+    return float(bars["closePrice"].iloc[-1]) * SPX_PER_SPY
+
+
+def hedge_line(row, spx: float | None, budget: float = HEDGE_BUDGET) -> str:
+    """How much /MES neutralises this position's market beta.
+
+    The position being hedged is **the contract in the alert, bought**, sized to
+    `budget`. Long a call is positive delta, long a put negative, so the sign
+    falls out of `direction` and the hedge direction with it: a bullish signal
+    carries positive SPY-equivalent exposure and is hedged by *selling* futures.
+
+        exposure  = beta x delta x 100 x contracts x spot      ($ of underlying)
+        /MES      = -exposure / (SPX x 5)                      (contracts)
+
+    `beta` comes from the cached table (`spy_betas.py`), not computed here: it
+    needs 120 sessions of daily history per name, which is not something to put
+    in the path of a signal that is actionable for minutes.
+
+    Fractional contracts are reported as asked. They are **not tradeable** —
+    /MES fills in whole contracts — so the rounded quantity and the beta the
+    rounding leaves behind are shown beside it, because at these sizes the
+    residual is often a large fraction of the hedge rather than a rounding
+    detail.
+
+    Prints must be single-leg swept orders to be sized at all — see
+    `HEDGE_EXCLUDED_TYPES`. Returns "" when beta or the index level is
+    unavailable. Every branch that
+    cannot produce a number says so in the alert rather than falling back to a
+    default, because a wrong hedge is a second position, not a missing one.
+    """
+    f = _fields(row)
+    ticker = f["ticker"]
+
+    kind = f.get("tradeType")
+    kind = "" if kind is None or pd.isna(kind) else str(kind)
+    if kind in HEDGE_EXCLUDED_TYPES or kind.startswith(HEDGE_EXCLUDED_PREFIXES):
+        why = "multi-leg" if kind.startswith(HEDGE_EXCLUDED_PREFIXES) else "auction fill"
+        return f"\nhedge: not sized — {kind} ({why}, delta is not the position's)"
+
+    import spy_betas as B
+
+    beta, stale = B.lookup(ticker)
+    if beta is None:
+        return f"\n/MES hedge: no beta for {ticker} (run spy_betas.py)"
+    if spx is None:
+        return "\n/MES hedge: SPX level unavailable"
+
+    price, spot, delta = f.get("optionPrice"), f.get("stockPrice"), f.get("absdelta")
+    if any(v is None or pd.isna(v) for v in (price, spot, delta)) or price <= 0:
+        return ""
+
+    per_contract = float(price) * 100
+    contracts = int(budget // per_contract)
+    if contracts < 1:
+        return (f"\n/MES hedge: 1 contract costs ${per_contract:,.0f}, "
+                f"over the ${budget:,.0f} budget")
+
+    signed = float(delta) if f["direction"] == "BULL" else -float(delta)
+    exposure = beta * signed * 100 * contracts * float(spot)
+    mes = -exposure / (spx * MES_MULT)
+
+    verb = "SELL" if mes < 0 else "BUY"
+    whole = round(mes)
+    if whole == 0:
+        residual = f"under 1 contract — leaves ${abs(exposure):,.0f} unhedged if skipped"
+    else:
+        # exposure + mes*SPX*MULT == 0 by construction, so rounding mes to
+        # `whole` leaves exactly this much market exposure on the book.
+        left = exposure + whole * spx * MES_MULT
+        residual = f"{verb} {abs(whole)} whole -> ${abs(left):,.0f} left unhedged"
+
+    warn = f" · beta {stale}d old" if stale >= BETA_STALE_DAYS else ""
+    return (f"\nhedge: {verb} {abs(mes):.2f} /MES  "
+            f"({contracts} contract{'s' if contracts != 1 else ''} @ ${budget:,.0f} · "
+            f"β {beta:.2f}{warn} · {'-' if exposure < 0 else ''}"
+            f"${abs(exposure):,.0f} SPY-equiv · SPX {spx:,.0f})"
+            f"\n  {residual}")
+
+
+def monitor_line(f) -> str:
+    """The "monitor closely" tag for ISO prints, else ""."""
+    kind = f.get("tradeType")
+    iso = kind is not None and not pd.isna(kind) and str(kind) == "ISO"
+    dte = f.get("dte")
+    long_dated = dte is not None and not pd.isna(dte) and dte >= MONITOR_DTE
+    if not iso:
+        return ""
+    uid = os.environ.get(MONITOR_ID_ENV, "").strip()
+    who = f"<@{uid}>" if uid else f"@{MONITOR_NAME}"
+    who = " ".join([who] + [f"<@{i}>" for i in ISO_MONITOR_IDS])
+    why = " · ".join(([f"{int(dte)}dte"] if long_dated else []) + ["ISO"])
+    return f"\n👀 {who} monitor closely ({why}) · ISO: overnight hold OK only if hedged"
+
+
+def format_alert(row, spx: float | None = None,
+                 hedge_budget: float | None = None) -> str:
     """One print as a Slack message. Ticker, strike, expiry and type lead.
 
     Four lines, plus a fifth when recurrence context is available:
@@ -476,6 +650,11 @@ def format_alert(row) -> str:
     multi-leg `MULTI_*_COB`, whose aggressor side describes one leg rather than
     the position. Showing it costs nothing and makes that visible per alert,
     where filtering on it would cut 63 alerts to 3 over four sessions.
+
+    When `hedge_budget` is set, a sixth section gives the /MES quantity that
+    neutralises the position's beta to SPY — see `hedge_line`. Off by default,
+    because it needs a cached beta table and would otherwise print a failure
+    notice on every alert.
     """
     f = _fields(row)
     strike = f"{f['strikePrice']:,.2f}".rstrip("0").rstrip(".")
@@ -531,6 +710,8 @@ def format_alert(row) -> str:
         recur = (f"\n{days}d flow: {int(prior)} prior · {same} same way"
                  f"{agree} · {near} near strike · {expiry_n} same expiry")
 
+    hedge = "" if hedge_budget is None else hedge_line(row, spx, hedge_budget)
+
     return (
         f"{arrow} *{f['ticker']}* {f['contractType']} ${strike} "
         f"exp {f['expirationDate']} ({dte})\n"
@@ -538,7 +719,7 @@ def format_alert(row) -> str:
         f"${f['premium']:,.0f} premium · ${each} ea · "
         f"${per_contract} per contract · {when} ET\n"
         f"spot ${spot} · size {size} · vol {volume} vs OI {oi}{ratio}"
-        f"{recur}"
+        f"{recur}{hedge}{monitor_line(f)}"
     )
 
 
@@ -587,13 +768,15 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
         exclude_tickers: tuple[str, ...] = (), session: str | None = None,
         delta_band: tuple[float, float] = (DELTA_MIN, DELTA_MAX),
         dte_band: tuple[float, float] = (0.0, float("inf")),
+        iso_dte_max: float | None = None,
         min_vol_oi: float = 0.0, min_oi: int = 0, call_side: str = "any",
         contract_types: tuple[str, ...] = (), sides: tuple[str, ...] = (),
         trade_types: tuple[str, ...] = (),
         expiry_min: str | None = None, expiry_max: str | None = None,
         signal_min: str | None = None, signal_max: str | None = None,
         golden: str = "iso", lookback: int = LOOKBACK_SESSIONS,
-        min_conviction: float | None = None, min_prior: int = 0) -> int:
+        min_conviction: float | None = None, min_prior: int = 0,
+        hedge_budget: float | None = None) -> int:
     poster = None
     if not dry_run:
         from execution.slack import Slack, SlackError
@@ -605,6 +788,7 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
 
     session = session or session_today()
     screen_kw = dict(delta_band=delta_band, dte_band=dte_band,
+                     iso_dte_max=iso_dte_max,
                      min_vol_oi=min_vol_oi, min_oi=min_oi,
                      call_side=call_side, contract_types=contract_types,
                      sides=sides, trade_types=trade_types,
@@ -637,8 +821,12 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
 
     dte_note = ("" if dte_band == (0.0, float("inf"))
                 else f" · dte {dte_band[0]:g}-{dte_band[1]:g}")
+    if iso_dte_max is not None:
+        dte_note += f" (ISO {dte_band[0]:g}-{iso_dte_max:g})"
     voi_note = "" if min_vol_oi <= 0 else f" · vol/OI >= {min_vol_oi:g}"
-    oi_note = "" if min_oi <= 0 else f" · OI >= {min_oi:,}"
+    # The gate is always on, so the banner always says so; a floor above 1
+    # subsumes it and is stated instead.
+    oi_note = f" · OI >= {min_oi:,}" if min_oi > 1 else " · OI > 0"
     call_note = "" if call_side == "any" else f" · calls {call_side}"
     exp_note = "".join(f" · expiry {op} {v}" for op, v in
                        ((">=", expiry_min), ("<=", expiry_max)) if v)
@@ -647,9 +835,11 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
     gold_note = f" · golden={golden}"
     cp_note = f" · {'/'.join(contract_types).lower()} only" if contract_types else ""
     side_note = f" · side {'/'.join(sides).lower()}" if sides else ""
+    hedge_note = ("" if hedge_budget is None
+                  else f" · hedge /MES @ ${hedge_budget:,.0f}")
     type_note = f" · type {'/'.join(trade_types)}" if trade_types else ""
     print(f"session {session} · floor ${premium_floor:,.0f} · "
-          f"delta {delta_band[0]}-{delta_band[1]}{dte_note}{voi_note}{oi_note}{call_note}{exp_note}{sig_note}{gold_note}{cp_note}{side_note}{type_note} · "
+          f"delta {delta_band[0]}-{delta_band[1]}{dte_note}{voi_note}{oi_note}{call_note}{exp_note}{sig_note}{gold_note}{cp_note}{side_note}{type_note}{hedge_note} · "
           f"funds excluded · {len(seen)} already alerted")
     ctx = load_context(session)
 
@@ -680,8 +870,13 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
             try:
                 fresh = poll(session, seen, premium_floor, exclude_tickers,
                              ctx=ctx, **filters, **screen_kw)
+                # One index pull per pass with alerts, not one per alert: SPX
+                # moves far less between two prints in the same poll than the
+                # cost of a second call is worth.
+                spx = spx_level(session) if (hedge_budget is not None
+                                             and len(fresh)) else None
                 for row in fresh.itertuples():
-                    text = format_alert(row)
+                    text = format_alert(row, spx, hedge_budget)
                     print(f"\n{text}\n")
                     if poster:
                         try:
@@ -722,12 +917,16 @@ def main() -> int:
                    help="minimum days to expiry (default: no minimum)")
     p.add_argument("--dte-max", type=float, default=float("inf"),
                    help="maximum days to expiry (default: no maximum)")
+    p.add_argument("--iso-dte-max", type=float, default=None,
+                   help="maximum days to expiry for ISO prints, replacing "
+                        "--dte-max for them only (default: same as --dte-max)")
     p.add_argument("--min-vol-oi", type=float, default=0.0, metavar="RATIO",
-                   help="minimum volume/open-interest; a zero-OI strike always "
-                        "passes (default: off)")
+                   help="minimum volume/open-interest (default: off)")
     p.add_argument("--min-oi", type=int, default=0, metavar="N",
-                   help="minimum open interest, inclusive. Open interest is an "
-                        "integer, so 'greater than 1' is --min-oi 2")
+                   help="minimum open interest, inclusive, on top of the "
+                        "built-in rule that zero open interest never alerts. "
+                        "Open interest is an integer, so 'greater than 1' is "
+                        "--min-oi 2")
     p.add_argument("--call-side", choices=sorted(CALL_SIDES), default="any",
                    help="what a CALL must have done: 'bullish' (ASK or "
                         "ABOVE_ASK) or 'above-ask' (strictly through the "
@@ -758,6 +957,11 @@ def main() -> int:
                         f"(default {LOOKBACK_SESSIONS}; 0 disables)")
     p.add_argument("--min-prior", type=int, default=0, metavar="N",
                    help="require N prior same-direction prints on the ticker")
+    p.add_argument("--hedge-budget", type=float, default=None, metavar="USD",
+                   help="append the /MES quantity that hedges the position's "
+                        "SPY beta, sized to this option budget (e.g. "
+                        f"--hedge-budget {HEDGE_BUDGET:,.0f}). Needs "
+                        "data/spy_betas.parquet — run spy_betas.py")
     p.add_argument("--min-conviction", type=float, default=None, metavar="X",
                    help="require aligned conviction >= X, in [-1, 1]")
     args = p.parse_args()
@@ -769,6 +973,7 @@ def main() -> int:
                    session=args.session,
                    delta_band=(args.delta_min, args.delta_max),
                    dte_band=(args.dte_min, args.dte_max),
+                   iso_dte_max=args.iso_dte_max,
                    min_vol_oi=args.min_vol_oi, min_oi=args.min_oi,
                    call_side=args.call_side, expiry_min=args.expiry_min,
                    expiry_max=args.expiry_max, signal_min=args.signal_min,
@@ -777,7 +982,8 @@ def main() -> int:
                    trade_types=tuple(t.upper() for t in args.trade_type),
                    golden=args.golden,
                    lookback=args.lookback,
-                   min_conviction=args.min_conviction, min_prior=args.min_prior)
+                   min_conviction=args.min_conviction, min_prior=args.min_prior,
+                   hedge_budget=args.hedge_budget)
     except KeyboardInterrupt:
         print("\nstopped")
         return 0

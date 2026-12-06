@@ -157,6 +157,27 @@ def test_strike_drops_trailing_zeros_but_keeps_real_cents():
     assert "$11.5 " in cents
 
 
+def test_iso_dte_max_lets_iso_run_further_out():
+    rows = flow(print_row(tradeType="AUTO", dte=10), print_row(tradeType="AUTO", dte=30),
+                print_row(tradeType="ISO", dte=30), print_row(tradeType="ISO", dte=70))
+    kept = A.screen(rows, dte_band=(0, 14), iso_dte_max=60)
+    assert sorted(zip(kept["tradeType"], kept["dte"])) == [("AUTO", 10), ("ISO", 30)]
+    assert len(A.screen(rows, dte_band=(0, 14))) == 1
+
+
+def test_monitor_tag_on_iso_only(monkeypatch):
+    monkeypatch.delenv(A.MONITOR_ID_ENV, raising=False)
+    plain = A.format_alert(A.screen(flow(print_row(tradeType="AUTO", dte=10))).iloc[0])
+    assert "monitor closely" not in plain
+    far = A.format_alert(A.screen(flow(print_row(tradeType="AUTO", dte=30))).iloc[0])
+    assert "monitor closely" not in far and "U0CPV3VUT0S" not in far
+    iso = A.format_alert(A.screen(flow(print_row(tradeType="ISO", dte=10))).iloc[0])
+    assert "@Hemil Patel <@U0CPV3VUT0S> monitor closely (ISO)" in iso and "overnight hold OK only if hedged" in iso
+    monkeypatch.setenv(A.MONITOR_ID_ENV, "U123")
+    iso_far = A.format_alert(A.screen(flow(print_row(tradeType="ISO", dte=30))).iloc[0])
+    assert "<@U123> <@U0CPV3VUT0S> monitor closely (30dte · ISO)" in iso_far
+
+
 # -- ledger and dedup -------------------------------------------------------
 
 def test_ledger_round_trips(tmp_path, monkeypatch):
@@ -237,7 +258,7 @@ def test_a_missing_field_degrades_to_a_dash_not_a_crash():
 
 
 def test_alert_is_four_lines():
-    text = A.format_alert(A.screen(flow()).iloc[0])
+    text = A.format_alert(A.screen(flow(print_row(tradeType="AUTO"))).iloc[0])
     assert len(text.split("\n")) == 4
 
 
@@ -314,7 +335,9 @@ def test_vol_oi_bands(volume, oi, expected):
 
 
 def test_zero_open_interest_is_a_new_strike_not_an_infinite_ratio():
-    row = A.screen(flow(print_row(volume=119, openInterest=0))).iloc[0]
+    # Through prepare(), not screen(): a zero-OI print never passes the screen
+    # now, but the ratio arithmetic and the words still serve the dashboard.
+    row = A.prepare(flow(print_row(volume=119, openInterest=0))).iloc[0]
     assert pd.isna(row["vol_oi"]), "division by zero must not produce inf"
     assert A.vol_oi_band(row["vol_oi"], row["openInterest"]) == "new strike"
     assert "new strike" in A.format_alert(row)
@@ -335,11 +358,13 @@ def test_min_vol_oi_filters():
     assert set(A.screen(both)["id"]) == {"lo", "hi"}
 
 
-def test_a_new_strike_passes_any_vol_oi_floor():
-    """Undefined ratio, but the freshest thing on the tape — dropping it would
-    invert what the filter is for."""
-    got = A.screen(flow(print_row(volume=119, openInterest=0)), min_vol_oi=5.0)
-    assert len(got) == 1
+def test_a_new_strike_never_alerts():
+    """Zero open interest is a gate in its own right, not a floor you opt into:
+    no flag combination lets it through, the ratio exemption included."""
+    row = flow(print_row(volume=119, openInterest=0))
+    assert len(A.screen(row)) == 0
+    assert len(A.screen(row, min_vol_oi=5.0)) == 0
+    assert len(A.screen(row, min_oi=0)) == 0
 
 
 # -- days to expiry ---------------------------------------------------------
@@ -380,7 +405,8 @@ def history(*rows):
 
 def test_recurrence_counts_only_earlier_prints():
     """Point-in-time: a print after the trigger cannot inform it."""
-    trigger = A.screen(flow(print_row(id="t", ts=pd.Timestamp("2026-09-22 13:00", tz="America/New_York"))))
+    trigger = A.screen(flow(print_row(id="t", tradeType="AUTO",
+                                      ts=pd.Timestamp("2026-09-22 13:00", tz="America/New_York"))))
     past = print_row(id="a", ts=pd.Timestamp("2026-09-22 10:00", tz="America/New_York"))
     future = print_row(id="b", ts=pd.Timestamp("2026-09-22 15:00", tz="America/New_York"))
     got = A.recurrence(trigger, history(past, future))
@@ -425,14 +451,14 @@ def test_recurrence_without_history_yields_nulls_not_a_crash():
 
 
 def test_alert_omits_the_recurrence_line_when_there_is_no_history():
-    row = A.recurrence(A.screen(flow()), pd.DataFrame()).iloc[0]
+    row = A.recurrence(A.screen(flow(print_row(tradeType="AUTO"))), pd.DataFrame()).iloc[0]
     text = A.format_alert(row)
     assert "prior" not in text
     assert len(text.split("\n")) == 4
 
 
 def test_alert_adds_a_fifth_line_when_history_exists():
-    trigger = A.screen(flow(print_row(id="t", ts=pd.Timestamp("2026-09-22 13:00", tz="America/New_York"))))
+    trigger = A.screen(flow(print_row(id="t", tradeType="AUTO", ts=pd.Timestamp("2026-09-22 13:00", tz="America/New_York"))))
     past = print_row(id="a", ts=pd.Timestamp("2026-09-22 10:00", tz="America/New_York"))
     row = A.recurrence(trigger, history(past)).iloc[0]
     text = A.format_alert(row)
@@ -451,21 +477,17 @@ def test_min_oi_of_two_means_greater_than_one(oi, passes):
     assert (len(got) == 1) is passes
 
 
-def test_min_oi_is_off_by_default():
-    assert len(A.screen(flow(print_row(openInterest=0)))) == 1
-
-
-def test_min_oi_beats_the_new_strike_exemption():
-    """min_vol_oi lets a zero-OI contract through; an explicit OI floor must
-    still reject it, or the two filters contradict each other."""
-    row = flow(print_row(openInterest=0, volume=500))
-    assert len(A.screen(row, min_vol_oi=5.0)) == 1
-    assert len(A.screen(row, min_vol_oi=5.0, min_oi=2)) == 0
+def test_min_oi_is_off_by_default_but_zero_still_fails():
+    """The floor is opt-in; the zero gate is not. OI of 1 passes with no
+    flags, OI of 0 never does."""
+    assert len(A.screen(flow(print_row(openInterest=1)))) == 1
+    assert len(A.screen(flow(print_row(openInterest=0)))) == 0
 
 
 def test_unknown_open_interest_is_not_treated_as_zero():
     import numpy as np
     row = flow(print_row(openInterest=np.nan))
+    assert len(A.screen(row)) == 1, "null is unknown, not zero: the gate lets it by"
     assert len(A.screen(row, min_oi=2)) == 1, "null is unknown, not a failure"
 
 
@@ -751,3 +773,109 @@ def test_routing_type_is_recorded_in_the_ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
     A.append_ledger("2026-09-22", A.screen(typed("ISO")))
     assert A.load_ledger("2026-09-22").iloc[0]["tradeType"] == "ISO"
+
+
+# --- the /MES hedge line ------------------------------------------------------
+#
+# The arithmetic is exposure = beta x delta x 100 x contracts x spot, hedged with
+# -exposure / (SPX x 5). What these pin down is the SIGN and the failure modes:
+# a hedge pointing the wrong way is a second position, not a missing one.
+
+@pytest.fixture
+def betas(monkeypatch):
+    """A stubbed beta table, so no test touches data/spy_betas.parquet."""
+    def stub(ticker, beta=2.0, stale=0):
+        import spy_betas as B
+        monkeypatch.setattr(B, "lookup", lambda t: (beta, stale) if t == ticker
+                            else (None, -1))
+    return stub
+
+
+def test_a_bullish_signal_is_hedged_by_selling(betas):
+    betas("NVDA")
+    text = A.format_alert(A.screen(flow(print_row())).iloc[0], spx=6800.0,
+                          hedge_budget=5000.0)
+    assert "hedge: SELL" in text
+
+
+def test_a_bearish_signal_is_hedged_by_buying(betas):
+    """Long a put is negative delta, so the book is already short the market and
+    the hedge adds length. Getting this backwards doubles the position."""
+    betas("NVDA")
+    row = A.screen(flow(print_row(contractType="PUT", tradeSideCode="ASK"))).iloc[0]
+    assert row["direction"] == "BEAR"
+    assert "hedge: BUY" in A.format_alert(row, spx=6800.0, hedge_budget=5000.0)
+
+
+def test_the_hedge_is_off_unless_a_budget_is_given(betas):
+    betas("NVDA")
+    assert "hedge:" not in A.format_alert(A.screen(flow(print_row())).iloc[0])
+
+
+def test_an_unknown_ticker_says_so_rather_than_guessing(betas):
+    betas("SOMETHINGELSE")
+    text = A.format_alert(A.screen(flow(print_row())).iloc[0], spx=6800.0,
+                          hedge_budget=5000.0)
+    assert "no beta for NVDA" in text and "hedge: SELL" not in text
+
+
+def test_a_missing_index_level_says_so_rather_than_guessing(betas):
+    betas("NVDA")
+    text = A.format_alert(A.screen(flow(print_row())).iloc[0], spx=None,
+                          hedge_budget=5000.0)
+    assert "SPX level unavailable" in text
+
+
+def test_stale_beta_is_called_out(betas):
+    betas("NVDA", stale=A.BETA_STALE_DAYS + 1)
+    text = A.format_alert(A.screen(flow(print_row())).iloc[0], spx=6800.0,
+                          hedge_budget=5000.0)
+    assert f"beta {A.BETA_STALE_DAYS + 1}d old" in text
+
+
+def test_fresh_beta_is_not_called_out(betas):
+    betas("NVDA", stale=A.BETA_STALE_DAYS - 1)
+    assert "d old" not in A.format_alert(A.screen(flow(print_row())).iloc[0],
+                                         spx=6800.0, hedge_budget=5000.0)
+
+
+def test_a_contract_over_budget_reports_the_cost_instead_of_a_hedge(betas):
+    betas("NVDA")
+    row = A.screen(flow(print_row(optionPrice=200.0))).iloc[0]     # $20,000 a contract
+    text = A.format_alert(row, spx=6800.0, hedge_budget=5000.0)
+    assert "over the $5,000 budget" in text
+
+
+def test_the_residual_is_what_rounding_actually_leaves(betas):
+    """The whole-contract line is the tradeable one, so its residual has to be
+    the real leftover exposure, not the fractional remainder restated."""
+    betas("NVDA")
+    row = A.screen(flow(print_row())).iloc[0]
+    text = A.format_alert(row, spx=6800.0, hedge_budget=5000.0)
+    exposure = float(text.split("SPY-equiv")[0].split("$")[-1].replace(",", ""))
+    frac = float(text.split("hedge: SELL ")[1].split(" ")[0])
+    whole = round(-frac)                       # SELL is a negative position
+    expected = abs(exposure + whole * 6800.0 * A.MES_MULT)
+    assert f"${expected:,.0f} left unhedged" in text
+    # and the fractional hedge really is exact, which is what makes the
+    # residual attributable to rounding alone
+    # The displayed hedge is rounded to 2dp, so it can only reconcile to within
+    # half a display tick of notional: 0.005 x SPX x $5 is about $170.
+    assert abs(exposure - frac * 6800.0 * A.MES_MULT) < 0.005 * 6800.0 * A.MES_MULT
+
+
+@pytest.mark.parametrize("kind,sized", [
+    ("ISO", True), ("AUTO", True),
+    ("MULTI_AUTO_COB", False), ("MULTI_COB", False), ("MULTI_ISO_COB", False),
+    ("AUCT", False),
+])
+def test_only_single_leg_swept_prints_get_a_hedge_quantity(betas, kind, sized):
+    """A spread leg's delta is not the position's delta, and an auction fill is
+    not a swept order. Both would produce a confident number about a position
+    that was never established."""
+    betas("NVDA")
+    text = A.format_alert(A.screen(typed(kind)).iloc[0], spx=6800.0,
+                          hedge_budget=5000.0)
+    assert ("/MES" in text and "not sized" not in text) is sized
+    if not sized:
+        assert f"not sized — {kind}" in text

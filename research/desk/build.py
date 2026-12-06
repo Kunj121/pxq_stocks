@@ -91,10 +91,11 @@ FUNDAMENTALS = ROOT / "out" / "fundamentals"
 POSITIONS = DATA / "option_exit" / "positions.json"
 EXIT_LOG = DATA / "option_exit" / "exit_monitor_log.parquet"
 
-#: The deployed alerter's own screen (`sweep-alerts.service` runs `--golden badge --dte-max 60
-#: --min-oi 2 --exclude SNDK --side ASK ABOVE_ASK` at the $1M default, buy-side only since
+#: The deployed alerter's own screen (`sweep-alerts.service` runs `--golden badge --dte-max 14
+#: --iso-dte-max 60 --min-oi 2 --exclude SNDK --side ASK ABOVE_ASK` at the $1M default, buy-side only since
 #: 2026-11-10). The table is the population that reaches Slack.
-SCREEN = dict(premium_floor=1_000_000, dte_band=(0.0, 60.0), min_oi=2, exclude_tickers=("SNDK",))
+SCREEN = dict(premium_floor=1_000_000, dte_band=(0.0, 14.0), iso_dte_max=60.0, min_oi=2,
+              exclude_tickers=("SNDK",))
 #: Routing types the DESK drops on top of the alerter's screen (substring match on `tradeType`).
 #: "COB" is the complex-order-book leg of a multi-leg order — MULTI_AUTO_COB, TIED_MULTI_AUTO_COB,
 #: MULTI_AUCT_COB. The user called it "terrible flow" on 2026-11-10 and asked for it gone: it was

@@ -82,7 +82,9 @@ python research/quantdata/sweep_alerts.py --premium 500000             # louder
 | `\|delta\|` | `--delta-min` to `--delta-max` | 0.30 – 0.70 |
 | Aggressor side | known — `MID_MARKET` has none | yes |
 | Premium | `>= --premium` | $1M |
-| Days to expiry | `<= --dte-max` | 60 |
+| Days to expiry | `<= --dte-max` | 14 (weeklies only since 2026-12-05; 15+ dte paused until it has its own strategy) |
+| Days to expiry, ISO | `<= --iso-dte-max` | 60 (ISO may run longer) |
+| Open interest | `> 0`, always | built in |
 | Open interest | `>= --min-oi` | 2 |
 | Calls | `--call-side` | `bullish` |
 | Expiry date | `--expiry-min` / `--expiry-max` | off |
@@ -120,17 +122,24 @@ days removed **11 of 20** alerts over the 15–22 September window, all LEAPs an
 long-dated calls including an NVDA call 821 days out. The surviving population
 clusters at 28–31 days.
 
-**The open interest floor currently removes nothing at the alert level.** Every
-surviving alert already had open interest of 2 or more, because the two prints
-that would have failed were SNDK, excluded by name. It does bite on the
-dashboard's wider screen — 27 of 688 prints — and it is a real guard if the
-ticker exclusion is ever lifted. Open interest is a whole number, so "greater
-than 1" is `--min-oi 2`.
+**Zero open interest never alerts.** Since 2026-10-01 this is a gate built into
+the screen rather than a flag: a contract with no open interest is a strike
+nobody held at the prior close, and no flag combination posts one. `--min-oi`
+remains the stricter, opt-in floor above that. Open interest is a whole
+number, so "greater than 1" is `--min-oi 2`. A *missing* open interest is
+unknown rather than zero and is not failed by either; the dashboard's control
+treats it the same way.
 
-`--min-oi` overrides the new-strike exemption in `--min-vol-oi`: a zero-OI
-contract passes any ratio floor, but an explicit open interest floor still
-rejects it. An explicit filter should beat an exemption built into a different
-one.
+**The floor currently removes nothing at the alert level.** Every surviving
+alert already had open interest of 2 or more, because the two prints that would
+have failed were SNDK, excluded by name. It does bite on the dashboard's wider
+screen — 27 of 688 prints — and it is a real guard if the ticker exclusion is
+ever lifted.
+
+The new-strike exemption that `--min-vol-oi` used to carry went with the gate:
+a zero-OI contract no longer passes a ratio floor on the grounds of being
+fresh, because it cannot alert at all. The dashboard still labels such prints
+`new strike`; it shows the tape, not the alert population.
 
 **`ISO` is the definition of "golden" here, not the vendor's `isGoldenSweep`
 badge.** The badge is a loose unusual-activity marker — 121 prints against 13
@@ -222,6 +231,72 @@ Fired alerts are appended to `data/sweep_alerts/alerts_<session>.parquet`, which
 doubles as the dedup ledger — so a restart cannot re-alert, and every alert stays
 auditable afterwards.
 
+### The /MES hedge line
+
+`--hedge-budget USD` appends the micro E-mini quantity that neutralises the
+position's beta to SPY:
+
+```
+hedge: SELL 3.52 /MES  (4 contracts @ $5,000 · β 1.26 · $135,133 SPY-equiv · SPX 7,676)
+  SELL 4 whole -> $18,383 left unhedged
+```
+
+    exposure = β × δ × 100 × contracts × spot        ($ of underlying)
+    /MES     = −exposure / (SPX × 5)                 (contracts)
+
+Long a call is positive delta and long a put negative, so the sign falls out of
+`direction`: a bullish signal carries positive SPY exposure and is hedged by
+**selling** futures. `contracts` is `floor(budget / (optionPrice × 100))` — a
+sizing parameter that changes the hedge quantity, never whether an alert fires.
+
+Three things this line is deliberately explicit about:
+
+- **Fractional is not tradeable.** /MES fills whole, so the rounded quantity and
+  the exposure that rounding leaves are shown beside the fraction. At these
+  sizes the residual is often a large fraction of the hedge — $18,383 against a
+  $135,133 hedge above, about 14% — rather than a rounding detail.
+- **It hedges beta to SPY and nothing else.** The idiosyncratic move in the name
+  is the position, and is meant to stay on.
+- **Sizing assumes you buy the contract the alert names.** That holds for the
+  bought-side signals. It does not for a BEAR print on a call — someone *sold*
+  it, and you would buy a put, not that call. The exposure sign is still right
+  (it comes from `direction`), but the contract count and delta are a proxy
+  there, so treat the quantity on sold-side signals as indicative.
+- **Multi-leg and auction prints are never sized.** `MULTI_*_COB` is one leg of
+  a spread, so its delta is not the position's — it could be anything, near zero
+  included — and `AUCT` is an auction fill rather than a swept order. Both print
+  `hedge: not sized — MULTI_AUTO_COB (multi-leg, delta is not the position's)`.
+  This matters most in `badge` mode, where they are about 30% of alerts: over
+  18-23 September the live screen produced 29 `AUTO`, 13 `MULTI_AUTO_COB`, 2
+  `ISO` and 1 `AUCT`. The MULTI family is matched by prefix, so a new vendor
+  value in it is excluded by default rather than silently sized.
+
+Beta comes from `data/spy_betas.parquet`, not computed per alert: it needs 120
+sessions of daily history per name, which has no business sitting in the path of
+a signal that is actionable for minutes.
+
+```bash
+python research/sweep_events/spy_betas.py              # refresh all ~650 names
+python research/sweep_events/spy_betas.py NVDA MU      # refresh some
+```
+
+OLS of daily log returns on SPY's over 120 split-adjusted sessions — the same
+estimator `hedged_backtest.betas()` uses, so a hedge sized live and one sized in
+a replay agree. **The table goes stale**: every row carries `asof_date`, and an
+alert appends `· beta 47d old` past `BETA_STALE_DAYS`. Refresh it on a schedule.
+
+The column is `asof_date` rather than `asof` because `DataFrame.asof` is a real
+pandas method — the short name silently returns the method instead of the
+column, the same collision `market_cap.py` hit.
+
+Where beta or the index level is missing the alert says so (`no beta for X`,
+`SPX level unavailable`) and prints no quantity. A wrong hedge is a second
+position; a missing one is just a missing one.
+
+SPX is approximated as the SPY hourly close × 10, pulled once per poll that
+produces alerts rather than once per alert. Tracking error is a few points on
+~6,800, well inside the rounding of a fractional contract.
+
 ### Running it continuously
 
 **It runs on the droplet, not on the laptop.** A closed laptop means no poller,
@@ -238,8 +313,11 @@ ssh root@192.241.254.230 journalctl -u sweep-alerts -f    # watch
 ```
 
 Only the files the watcher imports are deployed, in the same layout so no import
-path changes: `client.py`, `feeds.py`, `sweep_alerts.py`, `directional.py` and
-`execution/slack.py`. The venv is built `--system-site-packages` because the box
+path changes: `client.py`, `feeds.py`, `sweep_alerts.py`, `directional.py`,
+`execution/slack.py` and — when the hedge line is on — `spy_betas.py` plus
+`data/spy_betas.parquet`. The box cannot build that table itself (no Alpaca
+credentials), so the parquet ships with the code and is re-uploaded whenever it
+is refreshed. The venv is built `--system-site-packages` because the box
 already carries pandas, numpy and pyarrow, so the whole install is 17 MB.
 
 Two things that box needs which the laptop does not:
@@ -255,6 +333,174 @@ The unit caps memory at 384 MB (the watcher peaks near 113 MB). That box runs
 live Kalshi bots with about 1 GB free, so a leak here should kill this service
 rather than pressure those.
 
+### Paper-trading the channel on Alpaca
+
+`paper_trader.py` follows every alert that lands in `#pxq-options-signals` on
+the Alpaca **paper** account. It does not re-screen the feed: it tails the
+alerter's own ledger (`data/sweep_alerts/alerts_<session>.parquet`), which has a
+row if and only if an alert posted, and buys **the contract the sweep printed
+on** — same ticker, strike, expiry and right — as soon as the row appears
+(5-second poll; the alerter polls Quant Data every 15 s, both cut on
+2026-11-17 from 15/60 after the print-to-order lag measured at a median ~40 s,
+which was where the fast movers' +2–4 % first-minute drift was being paid).
+
+Entry gates, in order; the first failing rule is the logged skip reason:
+
+| rule | value |
+|---|---|
+| side | `ASK` / `ABOVE_ASK` only — the standing buy-side rule, re-applied here |
+| routing | no `MULTI_*_COB` |
+| freshness | ≤ 20 min old when first seen, so a restart never buys the backlog |
+| time | AUTO not after 15:30 ET (it must close today); ISO not after 15:55 |
+| capacity | 20 open lots, 10 entries a session, one lot per contract |
+| size | **Kelly × gap scale**: `round(scale · 2 · f* · equity / cost)`, at least one contract |
+
+`f* = p − (1 − p) / b`, with `p` = 0.36 and `b` = 2.34 measured on the buy-side
+rows of `data/dashboard_trades.parquet` held to expiry (n = 299, mean +18 %,
+median −96 %): f* = 0.088, so full Kelly on $93k is ~$8,100 a signal. The stake at a tight gap is **twice** that, ~$16,000, by the user's choice on 2026-11-17 ("i want to increase size"); above 1× is betting more than the measured edge supports, and `--kelly-frac` is the dial. Contracts round to the nearest whole, not down: flooring was throwing away up to a full contract on dear names. The
+badge-only subset (n = 63) says 0.20, but 63 trades is not an estimate. Flags
+`--kelly-p`, `--kelly-b`, `--kelly-frac`.
+
+**The price gap.** Every ledger row carries the price the sweep itself paid
+(`optionPrice`). When a row is first seen the trader fetches the live quote and
+measures `gap = mid / print − 1`. At or below the print, and up to 1 % above
+it, the stake is the full stake; from there it shrinks linearly to nothing at
+3 % above (never below one contract); beyond 3 % above the signal is
+**parked** and re-checked every poll until the mid comes back inside the band,
+or the print is 20 minutes old and it is dropped. One-sided since
+2026-11-17: a mid below the print is the same trade cheaper. (The first
+version was symmetric and would have parked NVDA at −3.9 % on 2026-11-17,
+which paid +3.7 % two minutes later.) Each lot records the gap when first
+seen, the gap at entry, how long it waited, the scale, and the fill against
+the print; a parked or dropped signal posts to the channel as "⏳ paper". The
+thresholds (`--gap-full`, `--gap-wait`) come from one session of six prints,
+where the only entry over 3 % (MU, +5.8 %) was also the worst; they are
+flags, not findings. `paper_trader.py gaps` tabulates every measured gap
+beside its outcome, bucketed by |fill gap| once lots close, so the scaling
+can be checked against results — scp the droplet's `state.json` into
+`data/paper_trades/` first.
+
+Two rule sets, keyed on the print's routing type. Anything containing `ISO`
+(`ISO`, `AUCT_ISO`) is a swing; `AUTO`, `M2S_AUTO`, `AUCT` are day trades.
+The gain every rule tests is the **live bid against the account's blended
+entry** — what a sale would fetch now. Alpaca marks an option position at its
+last trade, and on 2026-11-16 AMZN 250C traded 17 times all day: the mark sat
+still while the quote passed through two exit levels. The bid cannot do that,
+and adds still blend in through the account's average cost.
+
+**ISO** — join immediately at Kelly size. At +20 % sell half; at +40 % sell
+half of what is left; hold the rest to expiry (sold 15:30 ET on expiry day).
+Once trimmed, if the gain falls back under +10 %, sell the rest. There is no
+stop before the first trim. At 15:45 each session, if the position is down
+40 % or worse, buy the original size again — once a session, at most three
+times (the cap is mine; the rule as stated has none).
+
+**AUTO** — sell the whole lot at the target. After a one-hour window from the
+entry fill, sell once the lot is down more than the band
+
+```
+band = z × σ_1h × √(hours left until 15:50)
+```
+
+— the same z as the target, widened by the clock. σ grows with the square root
+of time, so a wait that can run five hours gets a band about 2.2× the
+one-hour unit at 10:45 (22 % on a 49 %-σ contract, 3.3 % on a 7 % one) and it
+funnels to nothing at the close. Inside the band it waits — for the target,
+for 15:50, or for a break below. No second constant: the user did not want a
+fitted 0.4 beside the 0.2 ("i dont wanna over fit", 2026-11-18), so the width
+comes from the clock. Without a σ the unit is a flat 3 %, scaled the same way.
+Anything still open at 15:50 ET is sold whatever the gain. No stop inside the
+window. (Earlier the same day: any red after the hour sold, then a flat
+0.2σ band.) Every lot records its best and worst bid-based gain and when, so
+the brackets can be read off the record later rather than fitted.
+
+**The target is a function of the contract, not a number.** Since 2026-11-18,
+`target = z × σ_1h` with z = 0.2 (`--z`; 0.25 for the first session, cut 2026-11-18), where σ_1h is the option's own
+expected one-hour move as a fraction of its price:
+
+```
+σ_1h = spot × IV × √(60 / (252 × 390)) × |delta| ÷ entry price
+```
+
+Trading minutes, not calendar: an intraday horizon accrues vol in trading
+hours. IV, delta and spot come from the Alpaca snapshot at the fill; failing
+that the ledger's print values; failing both the flat 3 % (`AUTO_TARGET`) with
+`target_basis = "fixed"`. Fixed once at the fill and stored on the lot. Why: the
+flat 3 % was 0.06σ on a 135 %-IV put and 0.41σ on a 45 %-IV call, a different
+request of every contract; at z = 0.25 every lot of 2026-11-17 was asked for a
+0.3–0.9 % move in its stock (0.2 asks for a fifth less). `replay_target.py` reruns the rule on past
+sessions (trade bars, so approximate — see its docstring); on the first 15
+lots fixed 3 % and z = 0.15–0.25 were a few hundred dollars apart, inside the
+noise. Every lot now also records `max_gain`, the best bid-based gain seen
+during the hold, so from here the replay is exact. (Earlier versions, all set
+aside by the user: a hard sell at the window whatever the gain, a +5 %/+10 %
+half ladder over two hours, and an intraday momentum test still in the file as
+`momentum_agrees`.)
+
+**Big and long-dated.** An AUTO print is held under the ISO rules instead
+when its premium is at least 25 bp of the underlying's 20-session average
+daily dollar volume (Alpaca daily bars, shares × VWAP) **and** it has more
+than 14 days to expiry (`--big-bp`, `--big-dte`). The user's call on
+2026-11-17 ("if its this large w long dte then we hold"), after the sizing
+look showed the two prints near 70 bp were the two 10 % losers on flat
+underlyings: TTWO (71 bp, 3 dte) would still be a day trade; BIDU (69 bp,
+59 dte) would have been held. Nothing else in the first two days was over
+7 bp. The ratio is stored on every lot as `prem_bp` and shown by `gaps`,
+whether or not it triggers; a qualifying print posts a "📏 paper" line.
+
+**The close summary.** On the first poll after the market closes the trader
+posts one table to the channel ("📊 paper · <session> close"): every lot that
+opened or closed that day with its route, size, P&L and return and how it
+exited; anything still open marked at the bid against its blended entry; the
+day's realised, open and total; and the running realised total since the book
+started. Posted once a session; `paper_trader.py summary --session
+YYYY-MM-DD [--post]` reprints (or re-posts) one from a local `state.json`.
+
+**Exposure and the SPY hedge.** At 15:52 each session the trader values the
+open ISO book's market exposure (AUTO lots are flat by then) — β × Δ × 100 × contracts × spot per lot,
+summed — with β from `data/spy_betas.parquet` (flagged past 45 days), Δ the
+live signed greek from the option snapshot and spot the underlying's last
+trade. Net, gross and anything unhedgeable (no beta) are logged and posted
+every session; AUTO lots are flat by then and are not in it. With `--hedge`
+(on in the unit) the net is neutralised with SPY shares: target = −net / SPY,
+rebalanced once a session with market orders when the change is at least 5
+shares, carried only while |net| exceeds `--hedge-floor` ($10k), flattened
+when the ISO book is empty. A sign flip closes first and opens the other side
+in a second order, since Alpaca will not cross zero in one. Orders carry
+`pxqhedge-<session>-<n>` ids and `report` prints the hedge leg on its own
+line. It is there to take the market out of the P&L; judge it on the
+dispersion of outcomes, never on its own P&L (`ACCOUNT_SIZING.md` §6).
+
+Entries and adds are day limits at the indicative ask +2 %, cancelled after
+10 min unfilled. Exits are day limits at the bid −2 %, replaced by a market
+order after 3 min unfilled. The paper fill engine prices off the real book;
+the indicative feed (this account has not signed the OPRA agreement) only
+shapes the limit.
+
+Paper only, by construction: the host is hardcoded to
+`paper-api.alpaca.markets` and a key without the `PK` prefix is refused.
+
+```bash
+bash research/quantdata/deploy_paper.sh            # ship + enable sweep-paper.service
+ssh pxq-droplet journalctl -u sweep-paper -f      # watch
+python research/quantdata/paper_trader.py report  # the book, from the account's own orders
+python research/quantdata/paper_trader.py run --once --dry-run   # decide, place nothing
+```
+
+`plot_underlying.py <session>` draws the underlying's 1-minute closes around
+every lot of a session — the print time and spot, the entry and exit fills,
+the hold shaded — one panel per lot, to `out/paper_trades/underlying_<session>.png`.
+It reads the droplet's `events.jsonl` (scp it into `data/paper_trades/`) and the
+session's ledger; `--open` shows it in Preview.
+
+The unit (`sweep-paper.service`) reads the alerter's `.env` for Slack and its
+own `/opt/sweep-alerts/.env.alpaca-paper` for the paper keys, which the deploy
+script writes once from the repo's `.env`. Every fill posts to the same
+channel prefixed `📄 paper`, with the rule that fired it. State is
+`data/paper_trades/state.json` (dedup + lots, atomic) and `events.jsonl`
+(audit); `report` needs neither because every order carries a
+`pxqsig-<signal>-<leg>` client id (`in`, `add1`…, `x1`, `x2`…).
+
 #### Running it on the laptop instead
 
 `com.pxq.sweepalerts.plist` is a launchd job for the same watcher. It only fires
@@ -266,13 +512,53 @@ launchctl load ~/Library/LaunchAgents/com.pxq.sweepalerts.plist     # arm
 launchctl unload ~/Library/LaunchAgents/com.pxq.sweepalerts.plist   # pause
 ```
 
-Slack delivery goes through an **incoming webhook**, not the bot token. The
-app's `xoxb-` token was issued without `chat:write`, and a webhook needs no
-scopes at all, so the webhook is what the service actually posts with. Both are
-set in `/opt/sweep-alerts/.env`; `post()` prefers the webhook. Full setup for
-either transport is in [`execution/README.md`](../../execution/README.md).
+Slack delivery on the droplet goes through the **bot token**: `/opt/sweep-alerts/.env`
+holds `SLACK_BOT_TOKEN` and `SLACK_CHANNEL`, and the token carries `chat:write`
+(checked 2026-12-01; an earlier note that it lacked the scope is out of date).
+That matters for the buttons below: `chat.postMessage` returns a `ts`, so the
+trader can edit a message later, which a webhook cannot. Full setup for either
+transport is in [`execution/README.md`](../../execution/README.md).
 
 ---
+
+## Watchlist news scores
+
+`news_watch.py` reads the Benzinga wire through Quant Data's `qd_get_news_articles`
+for NVDA NBIS NTSK CBRS NET AVGO PANW, scores every headline with
+`news_score.py`, and appends it to `data/news_watch/scores/YYYY-MM.parquet`.
+It posts nothing: Slack was switched off on 2026-12-05 as too noisy (`--post`
+brings the old per-ticker messages back). The wire, not Alpaca's news, because
+Alpaca's feed is a half-hourly batch from another provider now; the NTSK Q3
+print reached Alpaca two hours after the wire.
+
+```bash
+python research/quantdata/news_watch.py scores            # per-ticker pressure + net sentiment
+python research/quantdata/news_watch.py consensus         # per-firm analyst table vs Robinhood
+python research/quantdata/news_watch.py run --once        # one scoring pass
+bash research/quantdata/deploy_news.sh                    # droplet, news-watch.service
+```
+
+Each row carries `kind`, `sentiment` (−1..+1, rules: earnings and guidance
+surprises, rating and target changes, else a frozen headline lexicon), `impact`
+(expected |abnormal move| to the next close in daily σ, by kind plus the
+prior-24 h headline count), and the headline. `scores` rolls them up per ticker:
+*pressure* is Σ impact with a 24 h half-life, *net sentiment* the impact-weighted
+mean, both excluding move reports and roundups.
+
+**What the evidence says** (research/news_scores/REPORT.md): impact ranks moves
+out of sample (2026 top-decile 1.16σ vs bottom-half 0.63σ, Spearman +0.11);
+sentiment does not predict direction, same window or next five sessions, for any
+kind. Read net sentiment as a description, never as a signal.
+
+The analyst table (`consensus`) is unchanged: latest action per firm from the
+wire, beside a hand-taken Robinhood snapshot, since the wire sees ~17 of 21 firms
+on NTSK and 11 of 26 on NBIS. Read the rows, not the wire's mean.
+
+Runs on the droplet as `news-watch.service`, alerter venv and `.env`
+(`QUANTDATA_API_KEY` only), 60 s polls 04:00–20:00 ET weekdays, 300 s otherwise,
+capped at 192 MB (pyarrow ~107 MB). The impact table ships from
+`data/news_scores/impact_table.json`; refit with `research/news_scores/study.py`
+and redeploy.
 
 ## The flow dashboard
 
@@ -422,6 +708,27 @@ rows and 2.1 MB, all of it filterable without another fetch.
 python research/quantdata/dashboard.py --start 2026-09-15 --end 2026-09-22
 ```
 
+### Spot and strike vs spot
+
+Each print carries the underlying's price at the moment it hit, as the feed's
+own `stockPrice` field. The page shows it as **Spot** beside the contract and
+derives **Strike vs spot** from it: a signed distance where positive is out of
+the money for either right, so a call struck above spot and a put struck below
+it both read, say, `9.1% OTM`, and one descending sort puts the furthest-out
+strikes first whatever was traded. Within half a percent reads `ATM`.
+
+It is **not a live quote**. The page has no price feed of its own; it shows what
+the prints recorded, which is why the leaders table labels its Spot column as
+of each ticker's latest print in view and dates it on hover. A live spot per
+ticker would cost one `qd_get_stock_price_over_time` call per ticker per
+rebuild, several hundred every two minutes against a 240-a-minute limit, so it
+was left out deliberately.
+
+Both travel as extra columns on the **end** of each row. A page already open
+keeps polling the sidecar with the column map it booted with, so an insertion
+anywhere else would shift every index behind it and have that page read one
+field as another until reloaded.
+
 ### What the polling costs
 
 Measured 2026-09-23. The server side is not the expensive part:
@@ -514,3 +821,142 @@ Eastern in both EDT and EST, so there is no DST arithmetic to get wrong.
 
 `--fragment` omits the document wrapper, for publishing a snapshot as an
 Artifact that can be read from a phone. The droplet copy is the live one.
+
+### AUTO entry since 2026-11-23: quarter Kelly, spread gate, rest at the mid
+
+AUTO lots are sized at a quarter of full Kelly (`--auto-kelly`, about $3,800 a signal on
+$178k; ISO keeps `--kelly-frac`): live the sleeve lost 3.35 % a lot and the year's replay
+1.7 %, so it runs small until its exit pays. An AUTO
+print is parked when the spread is over 4 % of the mid (`--spread-max`; re-checked every poll and entered once it narrows, dropped after 20 min — since 2026-11-30, a first-sight skip before that); on a
+spread of 2 % or more the entry rests at the mid for the 10-minute entry timeout and is dropped
+unfilled (`--mid-min`); under 2 % it crosses at the ask plus 2 % as before. ISO lots are
+unchanged. Rationale and numbers: `EXECUTION_BACKTEST.md`.
+
+
+### Spread park and the execution log (2026-11-30)
+
+The first-sight spread skip fired on re-quote noise, not on structurally wide names: ANT 99P
+12-04 was 6.6 % wide 8 s after its $3.0M print and 2.7 % fifteen minutes later; MSFT 495P on
+11-25 was skipped at 10.1 % and closed +28 %. A wide spread now parks the print the way a wide
+gap does (`_wait_on`): re-checked every poll, entered when it is inside 4 %, dropped at 20 min
+with the reason in the skip ("spread never came under 4% of mid in 20 min (last 6.6%)").
+
+Every fill is measured against the touch ("analyze the best ask we can buy and the best bid we
+can sell it"). The order keeps bid/ask/mid at submit; at the fill the quote is fetched again and
+the lot's `exec` list (and an `exec` event) records `vs_touch` (buy: fill / ask-at-submit − 1;
+sell: fill / bid-at-submit − 1), `vs_mid`, `vs_touch_fill` and `secs` from Alpaca's `filled_at`.
+The channel line carries it: "vs ask 3.84 at submit: +1.6%, filled in 36 s". A quote tape
+(`data/paper_trades/tape_<session>.jsonl`) takes bid/ask on every poll that quotes a lot, and
+the lot keeps `best_ask` (lowest ask from first sight to the entry fill) and `best_bid`
+(highest bid in the hold). `paper_trader.py exec --state state.json` tables every fill, the
+cost vs the touch in dollars, median seconds to fill by side and style, and the hindsight
+"left on the table" against the best touch. Paper fills are synthetic (Alpaca fills a
+marketable order at its quote): this measures placement against the quote, not impact, and it
+overstates what a resting order would get live. AMZN 257.5C that morning: $60 over the ask on
+the buy, $20 under the bid on the sell, $80 of a $300 gain, almost none of it the 0.5 % spread.
+
+### The tape on each lot (2026-12-01)
+
+Every lot records the underlying's move on the day at the print: `tape` = print spot / prior
+close − 1 (the vendor's `stockPrice`, the latest trade when the print carries none; the last
+SIP daily close before the session as the base) and `tape_signed`, flipped for a put, so a
+positive number is "with the tape" (a call into an up day, a put into a down day). It is logged
+at first sight as a `tape` event, said on the bought line ("tape: NVDA +2.3% on the day, with
+the call") and tabled by `paper_trader.py tape --state state.json`, which puts the closed AUTO
+lots in three buckets (with by over 1 %, flat, against) beside the 2026 replay's numbers and
+leaves hand-exited lots out of them (a hand exit is not the rule's exit). Lots from
+before this date are backfilled once at start-up from the same daily bars, the spot taken from
+the session's alert ledger when the lot never kept one.
+
+It is a log, not a gate. On the 1,004-trade replay (`execution_backtest_2026.parquet`, midlimit
+variant) the against-the-tape lots (>1 %) ran −2.2 % a lot at a 55 % hit rate and 40 % band
+exits, the with-the-tape lots −0.2 % at 68 % and 30 %: a +2.4 % gap whose sign held in both
+halves, at a clustered t of 1.6 and a best cell of break-even under the current exits. Momentum
+(20d, 5d, MACD, 2h, 30m) and Bollinger bands (daily, 20×15-min) were null once an in-progress
+15-minute bar's look-ahead was removed (it had faked a t of 4). The live log is where the cut
+gets its n; the first 15 lots with a spot read 4 with / 1 flat / 13 against, the 11-24 calls
+into −11 % days all won on the bounce and the 11-30 puts into +6..8 % days lost two of three,
+which is a list of trades, not a rate.
+
+### Replaying the AUTO entry on the channel's history
+
+`backtest_execution.py` replays every AUTO-route print in `data/badge_flow/` against the
+contract's trade-and-quote path from Quant Data (cached under `data/quantdata_trades/`), with
+the live gate, lag, timeout and exit rules, to score entry variants: crossing the ask as run,
+gating on the ask, resting a limit at the mid, a spread gate. `fetch --since`, `run --since`,
+`reconcile --state state.json`. Findings and the quote-path caveats are in
+`EXECUTION_BACKTEST.md` (2026-11-23).
+
+### Exit and P&L buttons in the channel (2026-12-01)
+
+"i want to create exit position button on slack, when we hit exit it tells us
+our current pnl" — so that someone invited to the channel can monitor the
+positions. Every bought line the trader posts now carries two buttons:
+
+| button | what happens |
+|---|---|
+| **Exit position** | Slack asks to confirm. The whole lot is then sold the way the rules sell (limit at the bid less `EXIT_SLIP`, market after `EXIT_FALLBACK` unfilled) and the channel gets the P&L *at the press* — contracts held, blended entry, the bid, open P&L — then the usual sold line with the realised P&L when it fills. The buttons come off the message. |
+| **P&L** | The same mark without selling, plus the book: open lots, their open P&L at the bid, the day's realised. |
+
+A press on a lot whose entry is still resting cancels the entry and sells
+whatever filled at the next poll; on a parked print it drops the print; on a
+lot already selling or closed it says so; outside market hours nothing is sent
+and the mark is posted instead. A button exit records who pressed
+(`exit button (@name)` is the sell's reason; `tape` shows it as "button"); an
+exit made any other way is booked from the account's fills, see the next section.
+
+**How a press reaches the droplet.** Buttons need somewhere to deliver the
+click, and the box has no public URL, so the trader opens a Socket Mode
+websocket to Slack ([`execution/slack_actions.py`](../../execution/slack_actions.py)).
+One-time setup in the app's settings: enable Socket Mode, generate an app-level
+token with `connections:write`, put it in `/opt/sweep-alerts/.env` as
+`SLACK_APP_TOKEN`, turn on Interactivity & Shortcuts, restart `sweep-paper`.
+`python execution/slack_actions.py --test` posts a Ping button and answers the
+first press, which proves the wiring before it is trusted with a position.
+Without the token the lines post as plain text with no buttons, so a button
+never sits in the channel with nothing listening. The websocket thread only
+acknowledges and queues; the main loop executes a press at its next poll (5 s).
+
+**Who may press.** `SLACK_EXIT_USERS` (comma-separated Slack user ids or
+handles) limits Exit; unset, anyone in the channel can, and every press is
+logged with the presser's handle (`click` and `click_refused` events). P&L is
+open to everyone. Lots open before the buttons existed get a board line with
+buttons once, at the first start after the deploy; `paper_trader.py book`
+tables the open lots and `book --post` re-posts the board by hand.
+
+### Hand exits are booked from the account's fills (2026-12-02)
+
+Until this date a lot sold outside the trader — in the Alpaca UI, or by any
+order without our `pxqsig-` client id — was invisible to the book: `_rules`
+saw no position, did nothing while the contract lived, and at `session >
+expiry` closed the lot from the bot's own fills alone, i.e. at −100 % of cost
+("gone"). MU 620C 11-25, hand-sold on 11-24 for a real +$10, sat in the 11-27
+summary and the running total as −4,320; NVDA 150C (whose first trim had filled
+in the 11-23 crash loop and never reached the state), ASTS 22P and MU 727.5C
+12-02 were "open" with nothing held and heading for the same write-off.
+
+Now the account is the record. `Alpaca.fills(symbol, after)` reads every filled
+order on the contract since the print was first seen, and `Trader._reconcile`
+books what the state never saw:
+
+| on the account | booked as |
+|---|---|
+| a sell without our client id | leg `hand`, reason "sold by hand", event `hand_exit`; closes what the signal bought, oldest first and **no more than that** |
+| a fill of ours the state lost (the process died between the fill and the save) | its own leg from the client id (`x1`, `add1`…), event `fill_recovered` |
+| a buy without our client id | not the lot's: counted in a `hand_buy` event and left alone; the rules keep managing what the account holds, as before |
+
+It runs from three places: in `_rules` when the position is gone or holds
+fewer contracts than the lot's fills say (at most once a minute per lot, so a
+contract that really expired does not ask on every poll until its write-off);
+on an Exit press on a lot with no position ("already sold by hand · lot P&L …");
+and once at start-up (`reconcile_book`) over every open lot with no position
+and every closed lot with no sell fill, which is how the four lots above
+repaired themselves — a write-off that turns out to have been a hand sale posts
+a `rebooked` line with the old and new P&L, and the realised P&L moves to the
+right session's `vol_log` row when that session's summary has already gone out.
+The channel line reads like a rule's sold line with "sold by hand at 14:50 ·
+booked from the account's fills" in place of the reason. `report` applies the
+same convention to the account's orders (status `hand`), and `tape` keeps hand
+exits out of its buckets, since they are not the rule's exit. A lot with no
+position and no fill that explains it still closes at expiry as "gone", which
+now means expired.
