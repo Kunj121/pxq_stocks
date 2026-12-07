@@ -510,3 +510,49 @@ def test_a_removed_control_does_not_break_restore(monkeypatch):
     stub(monkeypatch, flow())
     page = DB.render("2026-09-22", DB.build_payload("2026-09-22"))
     assert "if (!el) return;" in page
+
+
+# -- spot and moneyness -----------------------------------------------------
+
+def test_spot_travels_from_the_print():
+    """Spot is what the feed recorded on the print; nothing is fetched for it."""
+    r = DB.client_rows(flow(print_row(stockPrice=178.0)))[0]
+    assert r[ix("spot")] == 178.0
+
+
+@pytest.mark.parametrize("right,strike,spot,sign", [
+    ("CALL", 180.0, 178.0, 1),    # call struck above spot: out of the money
+    ("CALL", 170.0, 178.0, -1),   # call struck below spot: in the money
+    ("PUT", 170.0, 178.0, 1),     # put struck below spot: out of the money
+    ("PUT", 180.0, 178.0, -1),    # put struck above spot: in the money
+])
+def test_otm_is_positive_out_of_the_money_for_either_right(right, strike, spot, sign):
+    r = DB.client_rows(flow(print_row(contractType=right, strikePrice=strike,
+                                      stockPrice=spot)))[0]
+    assert r[ix("otm")] == pytest.approx(sign * abs(strike / spot - 1))
+
+
+def test_otm_is_null_without_a_usable_spot():
+    import numpy as np
+    missing = DB.client_rows(flow(print_row(stockPrice=np.nan)))[0]
+    assert missing[ix("spot")] is None and missing[ix("otm")] is None
+    # A zero spot would put every strike infinitely far away; say nothing instead.
+    zero = DB.client_rows(flow(print_row(stockPrice=0.0)))[0]
+    assert zero[ix("otm")] is None
+
+
+def test_new_columns_are_appended_not_inserted():
+    """An open page keeps polling with the column map it booted with, so an
+    insertion mid-list would have it read the wrong cell until reloaded."""
+    assert DB.COLUMNS[-2:] == ["spot", "otm"]
+    assert DB.COLUMNS[:20] == ["ts", "ticker", "cp", "strike", "expiry", "dte",
+                               "premium", "price", "delta", "iv", "size",
+                               "volume", "oi", "side", "dir", "fund", "gold",
+                               "unusual", "opening", "type"]
+
+
+def test_page_shows_spot_beside_the_contract(monkeypatch):
+    stub(monkeypatch, flow())
+    page = DB.render("2026-09-22", DB.build_payload("2026-09-22"))
+    assert '["spot", "Spot"]' in page and '["otm", "Strike vs spot"]' in page
+    assert "IX.spot" in page and "IX.otm" in page

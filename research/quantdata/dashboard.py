@@ -191,9 +191,20 @@ def build_payload(session: str, streams=STREAMS,
 #: Columns shipped to the browser, in order. Rows travel as arrays rather than
 #: objects: the keys would otherwise repeat on every row and roughly double the
 #: payload for no gain.
+#:
+#: New columns go on the **end**. A page already open keeps polling the sidecar
+#: with the column map it booted with, so an insertion in the middle would shift
+#: every index behind it and have that page read premium as delta until someone
+#: reloads. Appending keeps the old map valid; the page just lacks the new cell.
+#:
+#: `spot` is the underlying's price when the print hit, as the feed recorded it
+#: on the print itself (`stockPrice`), so it costs no extra call. `otm` is how
+#: far the strike sits from that spot as a fraction, signed so that positive is
+#: out of the money for calls and puts alike: a call struck above spot and a put
+#: struck below it both read positive.
 COLUMNS = ["ts", "ticker", "cp", "strike", "expiry", "dte", "premium", "price",
            "delta", "iv", "size", "volume", "oi", "side", "dir", "fund", "gold",
-           "unusual", "opening", "type"]
+           "unusual", "opening", "type", "spot", "otm"]
 
 
 def esc(value) -> str:
@@ -237,8 +248,10 @@ def client_rows(frame: pd.DataFrame) -> list[list]:
     out = []
     for r in f.itertuples():
         d = A._fields(r)
+        right = d["contractType"][0]
+        spot = _cell(d.get("stockPrice"))
         out.append([
-            _cell(d["ts"]), d["ticker"], d["contractType"][0],
+            _cell(d["ts"]), d["ticker"], right,
             _cell(d["strikePrice"]), d["expirationDate"], _cell(d.get("dte")),
             _cell(d["premium"]), _cell(d.get("optionPrice")),
             _cell(d.get("absdelta")), _cell(d.get("impliedVolatility")),
@@ -247,8 +260,24 @@ def client_rows(frame: pd.DataFrame) -> list[list]:
             bool(d.get("fund")), bool(d.get("isGoldenSweep")),
             bool(d.get("isUnusual")), bool(d.get("isOpeningPosition")),
             d.get("tradeType"),
+            spot, otm_fraction(right, _cell(d["strikePrice"]), spot),
         ])
     return out
+
+
+def otm_fraction(right: str, strike, spot) -> float | None:
+    """How far out of the money a strike is, as a signed fraction of spot.
+
+    Positive is out of the money for either right: a call struck above spot
+    and a put struck below it both read positive, so one sort puts the
+    furthest-out strikes first whatever was traded. Negative is in the money.
+    None when the feed did not record a spot, or recorded a nonsense one — a
+    zero spot would make every strike infinitely far away.
+    """
+    if strike is None or spot is None or not spot > 0:
+        return None
+    sign = 1.0 if right == "C" else -1.0
+    return sign * (float(strike) / float(spot) - 1.0)
 
 
 CSS = """
@@ -355,6 +384,8 @@ td.sym{font-weight:700;}
 .bull{color:var(--bull);}.bear{color:var(--bear);}.flat{color:var(--slate);}
 .band-fresh,.band-investigate{color:var(--amber);font-weight:600;}
 .band-new{color:var(--accent);font-weight:600;}
+.money-itm{color:var(--accent);font-weight:600;}
+.money-atm{color:var(--slate);}
 .above{color:var(--amber);font-weight:700;}
 .empty{color:var(--slate);font-size:.84rem;margin:0;font-style:italic;}
 .label{font-size:.63rem;text-transform:uppercase;letter-spacing:.1em;
@@ -390,6 +421,21 @@ const fmtDate = (ms) => new Date(ms).toLocaleDateString("en-CA", ET);
 
 const SIDE_LABEL = { ABOVE_ASK: "above ask", ASK: "ask", BID: "bid",
                      BELOW_BID: "below bid", MID_MARKET: "mid" };
+
+// The underlying's price as the feed recorded it on the print. Two decimals
+// always: a $764.69 spot beside an $844 strike is the whole point of the column.
+const fmtSpot = (v) => (v == null || !isFinite(v)) ? "—" :
+  "$" + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// Signed fraction from the server, positive out of the money for either right.
+// Half a percent either side reads as at the money rather than "0.3% OTM",
+// which is precision the spot itself does not have.
+function fmtOtm(v) {
+  if (v == null || !isFinite(v)) return ["", "—"];
+  const pct = Math.abs(v * 100).toFixed(1) + "%";
+  if (Math.abs(v) < 0.005) return ["atm", "ATM"];
+  return v > 0 ? ["otm", pct + " OTM"] : ["itm", pct + " ITM"];
+}
 
 function badges(r) {
   // The vendor's own labels, shown rather than hidden: every row here is
@@ -561,10 +607,17 @@ function leaders(rows) {
   const by = new Map();
   for (const r of rows) {
     const t = r[IX.ticker];
-    const e = by.get(t) || { premium: 0, n: 0, signed: 0 };
+    const e = by.get(t) || { premium: 0, n: 0, signed: 0, spot: null, spotTs: -Infinity };
     e.premium += r[IX.premium] || 0;
     e.n += 1;
     e.signed += (r[IX.dir] === "BULL" ? 1 : r[IX.dir] === "BEAR" ? -1 : 0) * (r[IX.premium] || 0);
+    // Spot as of this ticker's latest print in view. It is not a live quote:
+    // the page has no price feed, only what the prints carried. The time is
+    // kept so the cell can say how stale it is.
+    if (r[IX.spot] != null && r[IX.ts] > e.spotTs) {
+      e.spot = r[IX.spot];
+      e.spotTs = r[IX.ts];
+    }
     by.set(t, e);
   }
   const top = [...by.entries()].sort((a, b) => b[1].premium - a[1].premium).slice(0, 10);
@@ -573,12 +626,16 @@ function leaders(rows) {
     const lean = e.signed > 0 ? "bull" : e.signed < 0 ? "bear" : "flat";
     const word = lean === "bull" ? "net bull" : lean === "bear" ? "net bear" : "balanced";
     const share = e.premium ? Math.abs(e.signed) / e.premium : 0;
+    const when = e.spot == null ? "no spot on these prints" :
+      "spot at the last print, " + fmtDate(e.spotTs) + " " + fmtTime(e.spotTs) + " ET";
     return '<tr><td class="sym">' + t + '</td><td class="n">' + fmtMoney(e.premium) +
-      '</td><td class="n">' + e.n + '</td><td class="dir ' + lean + '">' + word +
+      '</td><td class="n">' + e.n + '</td><td class="n" title="' + when + '">' +
+      fmtSpot(e.spot) + '</td><td class="dir ' + lean + '">' + word +
       " " + Math.round(share * 100) + "%</td></tr>";
   }).join("");
   return '<div class="scroll"><table><thead><tr><th>Ticker</th><th>Premium</th>' +
-    "<th>Prints</th><th>Lean</th></tr></thead><tbody>" + body + "</tbody></table></div>";
+    '<th>Prints</th><th title="at the ticker’s latest print in view">Spot</th>' +
+    "<th>Lean</th></tr></thead><tbody>" + body + "</tbody></table></div>";
 }
 
 let sortKey = "premium", sortDir = -1;
@@ -599,10 +656,12 @@ function prints(rows) {
     const side = SIDE_LABEL[r[IX.side]] || r[IX.side] || "—";
     const sideCls = r[IX.side] === "ABOVE_ASK" ? "above" : "";
     const strike = (+r[IX.strike]).toLocaleString(undefined, { maximumFractionDigits: 2 });
+    const otm = fmtOtm(r[IX.otm]);
     return '<tr><td class="t">' + fmtDate(r[IX.ts]) + '</td><td class="t">' +
       fmtTime(r[IX.ts]) + '</td><td class="sym">' + r[IX.ticker] + "</td><td>" +
-      (r[IX.cp] === "C" ? "CALL" : "PUT") + " $" + strike + '</td><td class="t">' +
-      r[IX.expiry] + '</td><td class="n">' +
+      (r[IX.cp] === "C" ? "CALL" : "PUT") + " $" + strike + '</td><td class="n">' +
+      fmtSpot(r[IX.spot]) + '</td><td class="n money-' + otm[0] + '">' + otm[1] +
+      '</td><td class="t">' + r[IX.expiry] + '</td><td class="n">' +
       (r[IX.dte] == null ? "—" : Math.round(r[IX.dte])) + '</td><td class="n">' +
       fmtMoney(r[IX.premium]) + '</td><td class="n">' +
       (r[IX.delta] == null ? "—" : r[IX.delta].toFixed(2)) +
@@ -611,7 +670,8 @@ function prints(rows) {
       '</td><td class="n">' + badges(r) + "</td></tr>";
   }).join("");
   const head = [["ts", "Date"], ["ts", "Time"], ["ticker", "Ticker"],
-    ["strike", "Contract"], ["expiry", "Expiry"], ["dte", "DTE"],
+    ["strike", "Contract"], ["spot", "Spot"], ["otm", "Strike vs spot"],
+    ["expiry", "Expiry"], ["dte", "DTE"],
     ["premium", "Premium"], ["delta", "Δ"], ["volume", "Vol/OI"],
     ["side", "Side"], ["dir", "Dir"], ["unusual", "Badges"]]
     .map((h) => {
@@ -967,7 +1027,10 @@ is a deviation from that, not a different starting point.</div>
 server-side filtered at the pull, so none are truncated by the feed's
 20,000-row paging cap. Times are Eastern wherever you open this. Side labels are
 estimates: a print tagged at the ask may be one leg of a spread. Mid-market
-prints have no aggressor and are counted in neither direction.</footer>
+prints have no aggressor and are counted in neither direction. Spot is the
+underlying&rsquo;s price as Quant Data recorded it on the print, not a live
+quote; the leaders table shows it as of each ticker&rsquo;s latest print in
+view.</footer>
 </div>
 <script>window.FLOW={data};</script>
 <script>{JS}</script>"""

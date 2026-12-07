@@ -1,0 +1,392 @@
+<title>TQQQ Put-Selling Backtest</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --bg:#f7f7f4; --surface:#fcfcfb; --ink:#0b0b0b; --ink-2:#52514e; --muted:#898781;
+  --grid:#e1e0d9; --axis:#c3c2b7; --border:rgba(11,11,11,.10);
+  --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#eda100; --s7:#6250d6;
+  --good:#006300; --bad:#d03b3b; --accent:#2a78d6;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink-2:#c3c2b7; --muted:#898781;
+  --grid:#2c2c2a; --axis:#383835; --border:rgba(255,255,255,.10);
+  --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s7:#9085e9;
+  --good:#0ca30c; --bad:#e66767; --accent:#3987e5; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink-2:#c3c2b7; --muted:#898781;
+  --grid:#2c2c2a; --axis:#383835; --border:rgba(255,255,255,.10);
+  --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s7:#9085e9;
+  --good:#0ca30c; --bad:#e66767; --accent:#3987e5; color-scheme:dark }
+body{background:var(--bg);color:var(--ink);font:15px/1.55 var(--sans);margin:0;
+  padding-block:28px 56px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1040px;margin:0 auto;display:grid;gap:40px}
+h1,h2,h3{text-wrap:balance;margin:0;font-weight:600;letter-spacing:-.01em}
+h1{font-size:clamp(26px,4.5vw,34px);line-height:1.15}
+h2{font-size:20px}
+h3{font-size:15px;color:var(--ink-2);font-weight:500}
+p{margin:0;max-width:72ch}
+.eyebrow{font:500 11px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.lead{font-size:17px;color:var(--ink-2)}
+.tape{display:flex;flex-wrap:wrap;gap:8px 24px;font:13px/1.4 var(--mono);color:var(--ink-2)}
+.tape b{color:var(--ink);font-weight:500}
+.note{color:var(--ink-2);font-size:14px;max-width:78ch}
+section{display:grid;gap:14px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px;min-width:0}
+.chart{position:relative;min-width:0}
+.chart svg{display:block;width:100%;height:auto;overflow:visible}
+.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--border);border-radius:6px;
+  padding:8px 10px;font:12px/1.45 var(--mono);color:var(--ink);box-shadow:0 4px 14px rgba(0,0,0,.12);min-width:170px;display:none;z-index:2}
+.tip b{font-weight:500}
+.tip .row{display:flex;justify-content:space-between;gap:14px}
+.tip .sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:1px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--ink-2);align-items:center}
+.legend span i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:7px;vertical-align:3px}
+.legend span i.box{height:10px;width:10px;vertical-align:-1px}
+.toolbar{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
+button.tgl{font:500 12px/1 var(--mono);color:var(--ink-2);background:transparent;border:1px solid var(--border);border-radius:6px;padding:6px 10px;cursor:pointer}
+button.tgl[aria-pressed="true"]{color:var(--ink);border-color:var(--ink-2)}
+.tbl{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13.5px;font-variant-numeric:tabular-nums}
+th{font:500 11px/1.3 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--muted);text-align:left;padding:6px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:6px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+td.num,th.num{text-align:right}
+td.num{font-family:var(--mono);font-size:12.5px;white-space:nowrap}
+td:first-child{min-width:200px}
+tr.hl td{background:color-mix(in oklab,var(--accent) 8%,transparent)}
+.pos{color:var(--good)} .neg{color:var(--bad)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.tile{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;min-width:0}
+.tile .k{font:500 11px/1.3 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+.tile .v{font:500 24px/1.2 var(--mono);margin-top:4px;letter-spacing:-.01em}
+.tile .s{font-size:12.5px;color:var(--ink-2);margin-top:4px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+ol,ul{margin:0;padding-left:20px;display:grid;gap:6px;max-width:80ch}
+li{color:var(--ink-2);font-size:14px}
+li b{color:var(--ink);font-weight:500}
+a{color:var(--accent);text-decoration:none;border-bottom:1px solid color-mix(in oklab,var(--accent) 40%,transparent)}
+.rule{font:500 12px/1 var(--mono);color:var(--muted)}
+code{font:12.5px var(--mono);background:color-mix(in oklab,var(--ink) 6%,transparent);padding:1px 5px;border-radius:4px}
+@media (max-width:600px){ .two{grid-template-columns:1fr} }
+</style>
+
+<main class="wrap">
+  <header style="display:grid;gap:12px">
+    <div class="eyebrow">Backtest · the 16-rule "$15K → $100K selling options" post · TQQQ cash-secured puts</div>
+    <h1>The rules survive on the real option tape. The claim does not.</h1>
+    <p class="lead" id="lead"></p>
+    <div class="tape" id="tape"></div>
+  </header>
+
+  <section id="s-real">
+    <div>
+      <h2>What $15,000 did on real TQQQ option prices</h2>
+      <p class="note" id="real-note"></p>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <div class="legend" id="lg-real"></div>
+        <button class="tgl" data-for="ch-real" aria-pressed="false">Table view</button>
+      </div>
+      <div class="chart" id="ch-real"></div>
+    </div>
+    <div class="tiles" id="tiles-real"></div>
+  </section>
+
+  <section id="s-ledger">
+    <div>
+      <h2>The ledger: many small wins, four assignments</h2>
+      <p class="note" id="ledger-note"></p>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <div class="legend"><span><i class="box" style="background:var(--s1)"></i>Closed at 50% of the credit</span><span><i class="box" style="background:var(--s2)"></i>Expired in the money (assigned)</span></div>
+        <button class="tgl" data-for="ch-ledger" aria-pressed="false">Table view</button>
+      </div>
+      <div class="chart" id="ch-ledger"></div>
+    </div>
+  </section>
+
+  <section id="s-rules">
+    <div>
+      <h2>Does each rule earn its place?</h2>
+      <p class="note">Each row removes one rule and keeps everything else (fractional contracts so lot size does not confound it). On the real tape the whole rule set was outrun by selling the same put with no filters at all; back to 2016 the filters lose to each other. "Wheel" keeps assigned shares until they trade back to the strike, instead of settling the loss.</p>
+    </div>
+    <div style="display:grid;gap:14px">
+      <div class="card"><h3 style="margin-bottom:8px">Real option prices · <span id="real-span"></span></h3><div class="tbl" id="tbl-real-var"></div></div>
+      <div class="card"><h3 style="margin-bottom:8px">VIX-proxy prices · 2016-01-04 → <span id="proxy-end"></span></h3><div class="tbl" id="tbl-proxy-var"></div></div>
+    </div>
+  </section>
+
+  <section id="s-proxy">
+    <div>
+      <h2>Reading the rules back to 2016</h2>
+      <p class="note" id="proxy-note"></p>
+    </div>
+    <div class="card"><h3 style="margin-bottom:8px">Proxy against the real tape on the overlap (fractional contracts, same window)</h3><div class="tbl" id="tbl-valid"></div></div>
+    <div class="card">
+      <div class="toolbar">
+        <div class="legend" id="lg-proxy"></div>
+        <button class="tgl" data-for="ch-proxy" aria-pressed="false">Table view</button>
+      </div>
+      <div class="chart" id="ch-proxy"></div>
+    </div>
+    <div class="card"><h3 style="margin-bottom:8px">Calendar-year returns</h3><div class="tbl" id="tbl-yearly"></div></div>
+  </section>
+
+  <section id="s-claim">
+    <div>
+      <h2>The $15K → $100K question</h2>
+      <p class="note" id="claim-note"></p>
+    </div>
+    <div class="tiles" id="tiles-claim"></div>
+  </section>
+
+  <section id="s-inputs">
+    <h2>How the rules were read, and what the data cannot show</h2>
+    <div class="two">
+      <div class="card"><h3 style="margin-bottom:8px">Operationalisation</h3><ol id="ops"></ol></div>
+      <div class="card"><h3 style="margin-bottom:8px">Assumptions and gaps</h3><ul id="gaps"></ul></div>
+    </div>
+    <p class="note" id="sources"></p>
+  </section>
+</main>
+
+<script>
+const D = __DATA__;
+const S = D.summary;
+const $ = (q) => document.querySelector(q);
+const money = (v, d = 0) => (v < 0 ? "−" : "") + "$" + Math.abs(v).toLocaleString("en-US", {maximumFractionDigits: d, minimumFractionDigits: d});
+const pct = (v, d = 1, sign = true) => (v == null || isNaN(v)) ? "–" : ((sign && v > 0) ? "+" : (v < 0 ? "−" : "")) + (Math.abs(v) * 100).toFixed(d) + "%";
+const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const COL = {rules: "--s1", wheel: "--s2", TQQQ: "--s3", QQQ: "--s4"};
+const NAME = {rules: "Rules, $15K, whole contracts", wheel: "Wheel variant, $15K", TQQQ: "TQQQ buy-and-hold", QQQ: "QQQ buy-and-hold"};
+const NAMEP = {rules: "Rules (fractional)", wheel: "Wheel variant", TQQQ: "TQQQ buy-and-hold", QQQ: "QQQ buy-and-hold"};
+
+const R = S.real, P = S.proxy, B = S.benchmarks, O = S.proxy_overlap, BT = S.bootstrap;
+const r15 = R.rules_15k, rfr = R.rules_15k_fractional, rw = R.wheel_15k, ru = R.unfiltered_fractional;
+const yrsReal = (new Date(S.end) - new Date(S.real_start)) / 86400000 / 365.25;
+
+// ---------------------------------------------------------------- header
+$("#lead").textContent = `Traded as written on every TQQQ put that printed since Alpaca's option history begins (${S.real_start}), a $15,000 account finished ${S.end} at ${money(r15.final)}: ${pct(r15.total_return)} in ${yrsReal.toFixed(1)} years, against ${pct(B.real_TQQQ.total_return)} for simply holding TQQQ and ${pct(B.real_QQQ.total_return)} for QQQ. The post's own arithmetic needs ${pct(BT.post_arithmetic.monthly, 1, false)} a month and gets there in ${BT.post_arithmetic.years_to_target.toFixed(1)} years; the realised rate was ${pct(r15.cagr, 1)} a year.`;
+$("#tape").innerHTML = [
+  ["TQQQ now", money(D.spot_now, 2) + " (" + D.spot_date + ")"],
+  ["Real trades", `${r15.n_trades}, ${pct(r15.win_rate, 0, false)} won`],
+  ["Median hold to 50%", `${Math.round(D.ledger.filter(t => t.how === "take_profit").map(t => t.days).sort((a, b) => a - b)[Math.floor(D.ledger.filter(t => t.how === "take_profit").length / 2)])} days`],
+  ["Avg credit", pct(r15.avg_yield, 2, false) + " of strike"],
+  ["Avg strike", (r15.avg_moneyness * 100).toFixed(1) + "% of spot"],
+  ["Worst trade", money(r15.worst_trade)],
+].map(([k, v]) => `<span>${k} <b>${v}</b></span>`).join("");
+
+// ---------------------------------------------------------------- real section
+const flt = D.filters;
+$("#real-note").textContent = `Every bar is a traded price, not a model: ${D.calib.atm.n} trading days of 25–35-day TQQQ put chains, the lowest strike at or below spot that paid 5% of itself, a resting buy-back at half the credit filled on the day's traded low, the rest held to expiry and settled at intrinsic value. Of ${flt.days} sessions, ${flt.all_four} passed green cloud + RSI < 50 + red day + no mega-cap earnings; ${r15.setups} of those also had IV above 50% and a 5% strike; ${r15.blocked_capital} could not be funded because one contract exceeded the 70% deployment cap on a $15K account (${r15.cap_breach} of the ${r15.n_trades} fills broke the 30% single-position cap, as the post's own $4,500-per-put example does at today's price). The log scale makes equal percentage moves equal heights.`;
+$("#tiles-real").innerHTML = [
+  ["Final equity", money(r15.final), `${pct(r15.total_return)} · CAGR ${pct(r15.cagr)}`],
+  ["Max drawdown", pct(r15.max_dd, 1, false), "peak to trough, daily marks"],
+  ["Option P&L", money(r15.sum_win + r15.sum_loss), `${money(r15.sum_win)} won, ${money(r15.sum_loss)} lost`],
+  ["Fractional sizing", money(rfr.final), `${pct(rfr.total_return)} · ${rfr.n_trades} trades`],
+  ["Wheel variant", money(rw.final), `${pct(rw.total_return)} · ${pct(rw.max_dd, 0, false)} drawdown`],
+  ["No filters at all", money(ru.final), `${pct(ru.total_return)} · ${ru.n_trades} trades`],
+].map(([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("");
+
+// ---------------------------------------------------------------- ledger
+const L = D.ledger;
+const losers = L.filter(t => t.pnl <= 0), winners = L.filter(t => t.pnl > 0);
+const avgWin = winners.reduce((a, t) => a + t.pnl, 0) / winners.length;
+const worst = L.reduce((a, t) => t.pnl < a.pnl ? t : a, L[0]);
+$("#ledger-note").textContent = `${winners.length} of ${L.length} puts were bought back at half the credit for an average of ${money(avgWin)}; the ${losers.length} that expired in the money cost ${money(losers.reduce((a, t) => a + t.pnl, 0))} between them. The worst, sold ${worst.entry} at the $${worst.strike} strike with TQQQ at $${worst.spot_in}, expired with TQQQ at $${worst.spot_out}: one month of a 3× fund erased ${Math.round(-worst.pnl / avgWin)} average winners. A 5%-of-strike credit on a fund that moves 10% a week is not a margin of safety, it is the price of the tail. (The 2025-11-20 2:1 split is handled as OCC did: one $100 put became two $50 puts.)`;
+
+// ---------------------------------------------------------------- rule tables
+const rowsReal = [
+  ["All rules, $15K, whole contracts", R.rules_15k, true], ["All rules, fractional contracts", R.rules_15k_fractional, true], ["All rules, $100K account", R.rules_100k],
+  ["Wheel: hold assigned shares to the strike", R.wheel_15k], ["No filters, sell whenever capital is free", R.unfiltered_fractional, true],
+  ["Without the cloud", R.no_cloud], ["Without RSI < 50", R.no_rsi], ["Without the red-day rule", R.no_red_day], ["Without IV > 50%", R.no_iv],
+  ["Without the earnings-week skip", R.no_earnings], ["Without the 3-a-month cap", R.no_month_cap], ["Leading cloud instead", R.leading_cloud], ["Price above the cloud instead", R.price_above_cloud],
+  ["TQQQ buy-and-hold", B.real_TQQQ], ["QQQ buy-and-hold", B.real_QQQ],
+];
+const rowsProxy = [
+  ["All rules (fractional)", P.rules, true], ["Wheel: hold assigned shares to the strike", P.wheel], ["No filters, sell whenever capital is free", P.unfiltered, true],
+  ["Without the cloud", P.no_cloud], ["Without RSI < 50", P.no_rsi], ["Without the red-day rule", P.no_red_day], ["Without IV > 50%", P.no_iv],
+  ["Without the earnings-week skip", P.no_earnings], ["Without the 3-a-month cap", P.no_month_cap], ["Leading cloud instead", P.leading_cloud], ["Price above the cloud instead", P.price_above_cloud],
+  ["Hold to expiry, no 50% buy-back", P.no_take_profit], ["3% of strike instead of 5%", P.yield_3pct], ["IV > 70% instead of 50%", P.iv_min_70], ["Half size (15% / 35% caps)", P.half_size],
+  ["TQQQ buy-and-hold", B.proxy_TQQQ], ["QQQ buy-and-hold", B.proxy_QQQ],
+];
+function varTable(rows) {
+  const td = (v, cls = "num") => `<td class="${cls}">${v}</td>`;
+  return `<table><thead><tr><th>Variant</th><th class="num">Final</th><th class="num">Return</th><th class="num">CAGR</th><th class="num">Max DD</th><th class="num">Trades</th><th class="num">Won</th></tr></thead><tbody>` +
+    rows.map(([n, m, hl]) => `<tr${hl ? ' class="hl"' : ""}><td>${n}</td>${td(money(m.final))}${td(`<span class="${m.total_return >= 0 ? "pos" : "neg"}">${pct(m.total_return)}</span>`)}${td(pct(m.cagr))}${td(pct(m.max_dd, 0, false))}${td(m.n_trades ?? "–")}${td(m.win_rate != null ? pct(m.win_rate, 0, false) : "–")}</tr>`).join("") + "</tbody></table>";
+}
+$("#tbl-real-var").innerHTML = varTable(rowsReal);
+$("#tbl-proxy-var").innerHTML = varTable(rowsProxy);
+$("#real-span").textContent = `${S.real_start} → ${S.end}`;
+$("#proxy-end").textContent = S.end;
+
+// ---------------------------------------------------------------- proxy section
+const C = D.calib;
+$("#proxy-note").textContent = `Alpaca's option history starts in 2024, so to see 2018, 2020 and 2022 the same engine prices each put with Black-Scholes at an implied vol mapped from VIX. The map comes from the real chains: the at-the-money 30-day TQQQ put ran at ${C.atm.a.toFixed(2)} + ${C.atm.b.toFixed(1)} × VIX (R² ${C.atm.r2.toFixed(2)}, median ${pct(C.iv_median, 0, false)}, above 50% on ${pct(C.share_above_50, 0, false)} of days); the strike the rule sells, a median ${(C.moneyness_median * 100).toFixed(1)}% of spot, carried skew and ran at ${C.sel.a.toFixed(2)} + ${C.sel.b.toFixed(1)} × VIX. The proxy is checked against the real tape on the 2024–2026 overlap first; it lands within two points of the real result, so the 2016–2023 read-back is credible for the shape of the curve, not for any single trade. Over the full ${((new Date(S.end) - new Date(S.proxy_start)) / 86400000 / 365.25).toFixed(1)} years the rules returned ${pct(P.rules.total_return)} with a ${pct(P.rules.max_dd, 0, false)} drawdown, the wheel ${pct(P.wheel.total_return)} (${pct(P.wheel.max_dd, 0, false)} drawdown), QQQ ${pct(B.proxy_QQQ.total_return)} and TQQQ ${pct(B.proxy_TQQQ.total_return)}.`;
+const pr = O.proxy_rules_fractional, pu = O.proxy_unfiltered;
+$("#tbl-valid").innerHTML = `<table><thead><tr><th>Window ${S.real_start} → ${S.end}</th><th class="num">Return</th><th class="num">Max DD</th><th class="num">Trades</th><th class="num">Won</th><th class="num">Assigned</th><th class="num">Avg strike / spot</th><th class="num">Avg credit / strike</th><th class="num">Avg days held</th></tr></thead><tbody>` +
+  [["Real tape, all rules", rfr], ["VIX proxy, all rules", pr], ["Real tape, no filters", ru], ["VIX proxy, no filters", pu]].map(([n, m]) =>
+    `<tr><td>${n}</td><td class="num">${pct(m.total_return)}</td><td class="num">${pct(m.max_dd, 0, false)}</td><td class="num">${m.n_trades}</td><td class="num">${pct(m.win_rate, 0, false)}</td><td class="num">${pct(m.assigned_rate, 0, false)}</td><td class="num">${(m.avg_moneyness * 100).toFixed(1)}%</td><td class="num">${pct(m.avg_yield, 2, false)}</td><td class="num">${m.avg_days.toFixed(1)}</td></tr>`).join("") + "</tbody></table>";
+const Y = S.yearly;
+$("#tbl-yearly").innerHTML = `<table><thead><tr><th>Year</th><th class="num">Rules</th><th class="num">Wheel</th><th class="num">No filters</th><th class="num">TQQQ</th><th class="num">QQQ</th><th class="num">Rule trades</th></tr></thead><tbody>` +
+  Y.map(y => `<tr><td>${y.year}${y.year == 2026 ? " (to " + S.end.slice(5) + ")" : ""}</td>` + ["rules", "wheel", "unfiltered", "TQQQ", "QQQ"].map(k => `<td class="num"><span class="${y[k] >= 0 ? "pos" : "neg"}">${pct(y[k])}</span></td>`).join("") + `<td class="num">${S.trades_per_year_proxy[y.year] ?? 0}</td></tr>`).join("") + "</tbody></table>";
+
+// ---------------------------------------------------------------- claim
+const bp = BT.proxy_rules, bw = BT.proxy_wheel, br = BT.real_rules_fractional;
+$("#claim-note").textContent = `The post's chain of reasoning is 5% of collateral per trade, closed at 50%, three a month, 70% of the account working: ${pct(BT.post_arithmetic.monthly, 2, false)} a month with no losers, so $15K is $100K in ${BT.post_arithmetic.years_to_target.toFixed(1)} years. Resampling the strategy's own months (6-month blocks, 20,000 paths, 20-year horizon) gives the table below. On the real tape the rules averaged ${pct(br.monthly_mean, 2)} a month; on the 11-year proxy ${pct(bp.monthly_mean, 2)}. Neither reaches $100,000 inside 20 years on any path. The wheel does on ${pct(bw.p_reach_20y, 0, false)} of paths, with a median of ${bw.median_years_if_reached.toFixed(0)} years when it does, and it is down by half first on ${pct(bw.p_halved_before_target, 0, false)} of them, because holding assigned TQQQ is holding TQQQ.`;
+$("#tiles-claim").innerHTML = [
+  ["Post's arithmetic", `${BT.post_arithmetic.years_to_target.toFixed(1)} yrs`, "to $100K, no losing trades"],
+  ["Rules, real tape", pct(br.p_reach_20y, 0, false), `reach $100K within 20 yrs · ${pct(br.monthly_mean, 2)}/mo realised`],
+  ["Rules, 2016–2026 proxy", pct(bp.p_reach_20y, 0, false), `reach within 20 yrs · ${pct(bp.p_halved_before_target, 0, false)} halve first`],
+  ["Wheel, 2016–2026 proxy", pct(bw.p_reach_20y, 0, false), `reach within 20 yrs · median ${bw.median_years_if_reached.toFixed(0)} yrs · ${pct(bw.p_reach_10y, 0, false)} inside 10`],
+  ["Wheel halves first", pct(bw.p_halved_before_target, 0, false), "a 50% drawdown before the target"],
+  ["QQQ, same 11 years", money(15000 * (1 + B.proxy_QQQ.total_return)), `from $15K · ${pct(B.proxy_QQQ.max_dd, 0, false)} drawdown`],
+].map(([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("");
+
+// ---------------------------------------------------------------- inputs
+const pm = S.params;
+$("#ops").innerHTML = [
+  `<b>Green cloud</b>: Ichimoku (9, 26, 52) Senkou A above Senkou B for the cloud plotted under today's bar (computed 26 sessions earlier). Alternatives tested: the leading cloud; price above the cloud.`,
+  `<b>RSI under 50</b>: Wilder RSI(14) on split-adjusted closes.`,
+  `<b>Red day</b>: close below the prior close. Signals are read at the close and the put is sold at that day's traded close less a $${pm.half_spread.toFixed(2)} half-spread.`,
+  `<b>IV above 50%</b>: the 25–35-day at-the-money put's implied vol, inverted from its traded close (proxy: ${C.atm.a.toFixed(2)} + ${C.atm.b.toFixed(1)} × VIX).`,
+  `<b>Earnings weeks</b>: no entry in a Monday–Sunday week containing an 8-K Item 2.02 from NVDA, MSFT, AAPL, GOOGL, AMZN, META, TSLA or AVGO (EDGAR 2015–2025, Robinhood calendar after). ${pct(D.filters_proxy.earn_weeks_share, 0, false)} of weeks since 2016 are blocked.`,
+  `<b>30 DTE</b>: the weekly expiry nearest 30 calendar days (25–35). <b>5% of collateral</b>: the lowest strike at or below spot whose premium is at least 5% of the strike. If no strike pays 5%, no trade.`,
+  `<b>Close at 50%</b>: a resting buy-to-close at half the sale price, filled when the day's traded low touches it (proxy: at the close). Otherwise held to expiry and cash-settled at intrinsic.`,
+  `<b>Sizing</b>: one position ≤ ${pm.max_pos_frac * 100}% of equity, total collateral ≤ ${pm.max_deployed_frac * 100}% (the 30% cash floor), at most ${pm.max_per_month} entries a calendar month, one a day; every position sized off current equity (compounding). Whole contracts for the $15K real run, allowing one contract above 30% when it fits in 70%.`,
+  `<b>Costs</b>: $${pm.commission} a contract a leg, no interest on cash.`,
+].map(s => `<li>${s}</li>`).join("");
+$("#gaps").innerHTML = [
+  `<b>History.</b> Real option bars exist only from 2024-01-18; Alpaca equities from 2016-01-04. TQQQ's 2010–2015 years, including 2011, are not in any layer.`,
+  `<b>The proxy is a proxy.</b> IV = a + b × VIX explains ${pct(C.sel.r2, 0, false)} of the variance of the sold strike's IV with a residual of about 12 vol points on a given day, and Black-Scholes marks ignore how skew moves with spot. Read the 2016–2023 curve for shape, not for any trade.`,
+  `<b>Stale closes.</b> The real layer sells at a contract's last trade of the day; on thin strikes that print may be minutes or hours old. TQQQ near-the-money puts trade hundreds of contracts a day, so this is small but not zero, and it cuts both ways.`,
+  `<b>Rules 15–16 are missing</b> from the paste. Nothing here depends on them; if they define what to do on assignment, the wheel variant is the closest reading.`,
+  `<b>Assignment</b> is cash-settled at the expiry close in the base case. The wheel variant holds the shares until a close at or above the strike with no covered calls; its extra return is long-TQQQ exposure, not option income.`,
+  `<b>Cash earns nothing</b> here. At 4% on the 30–70% idle balance that adds roughly 1.5–2.5% a year to every strategy row and nothing to the ranking.`,
+  `<b>Filter bias.</b> Every filter has a plausible story and none clears the no-filter control on either layer. With ${r15.n_trades} real trades, differences of a few points between rows are not distinguishable from noise.`,
+].map(s => `<li>${s}</li>`).join("");
+$("#sources").innerHTML = `Data: Alpaca daily option bars (trade-aggregated) for ${S.real_start} → ${S.end}; Alpaca split-adjusted and raw daily bars for TQQQ and QQQ; Cboe VIX history; SEC EDGAR 8-K filing indices and the Robinhood earnings calendar. Code: <code>research/tqqq_csp/</code> (engine.py, run_backtest.py, calibrate.py). All numbers are a backtest; nothing here is advice.`;
+
+// ---------------------------------------------------------------- charts
+function niceLogTicks(lo, hi) {
+  const cands = [1000, 2000, 3000, 5000, 7000, 10000, 15000, 20000, 30000, 50000, 70000, 100000, 150000, 200000, 300000, 500000, 700000, 1000000];
+  return cands.filter(v => v >= lo * 0.98 && v <= hi * 1.02);
+}
+function lineChart(hostId, EQ, names, {log = true} = {}) {
+  const host = document.getElementById(hostId);
+  host.innerHTML = "";
+  const W = Math.max(320, host.clientWidth), H = Math.round(Math.min(420, Math.max(260, W * 0.42)));
+  const m = {t: 14, r: W < 520 ? 16 : 150, b: 28, l: 54};
+  const keys = Object.keys(EQ);
+  const allT = keys.flatMap(k => EQ[k].t), allV = keys.flatMap(k => EQ[k].v);
+  const t0 = new Date(allT.reduce((a, b) => a < b ? a : b)), t1 = new Date(allT.reduce((a, b) => a > b ? a : b));
+  const vlo = Math.min(...allV), vhi = Math.max(...allV);
+  const x = (d) => m.l + (new Date(d) - t0) / (t1 - t0) * (W - m.l - m.r);
+  const yl = log ? Math.log(vlo * 0.95) : vlo * 0.95, yh = log ? Math.log(vhi * 1.08) : vhi * 1.08;
+  const y = (v) => m.t + (1 - ((log ? Math.log(v) : v) - yl) / (yh - yl)) * (H - m.t - m.b);
+  const ticks = log ? niceLogTicks(vlo, vhi) : [];
+  const years = [];
+  for (let yy = t0.getFullYear() + (t0.getMonth() > 0 ? 1 : 0); yy <= t1.getFullYear(); yy++) years.push(yy);
+  const yearStep = years.length > 8 ? 2 : 1;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Equity curves">`;
+  for (const v of ticks) svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" stroke="${css("--grid")}" stroke-width="1"/><text x="${m.l - 8}" y="${y(v) + 4}" text-anchor="end" font-family="${css("--mono")}" font-size="11" fill="${css("--muted")}">${v >= 1000 ? (v / 1000) + "k" : v}</text>`;
+  svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${H - m.b}" y2="${H - m.b}" stroke="${css("--axis")}" stroke-width="1"/>`;
+  for (const yy of years) if ((yy - years[0]) % yearStep === 0) svg += `<text x="${x(`${yy}-01-01`)}" y="${H - m.b + 18}" text-anchor="middle" font-family="${css("--mono")}" font-size="11" fill="${css("--muted")}">${yy}</text>`;
+  svg += `<line x1="${x(allT[0])}" x2="${W - m.r}" y1="${y(15000)}" y2="${y(15000)}" stroke="${css("--axis")}" stroke-dasharray="2 4" stroke-width="1"/>`;
+  const ends = [];
+  for (const k of keys) {
+    const s = EQ[k];
+    const d = s.t.map((t, i) => `${i ? "L" : "M"}${x(t).toFixed(1)},${y(s.v[i]).toFixed(1)}`).join("");
+    svg += `<path d="${d}" fill="none" stroke="${css(COL[k])}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    ends.push({k, y: y(s.v[s.v.length - 1]), v: s.v[s.v.length - 1]});
+  }
+  if (W >= 520) {
+    ends.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 15) ends[i].y = ends[i - 1].y + 15;
+    for (const e of ends) svg += `<text x="${W - m.r + 8}" y="${e.y + 4}" font-family="${css("--mono")}" font-size="11.5" fill="${css("--ink-2")}"><tspan fill="${css(COL[e.k])}" font-weight="500">${names[e.k].split(",")[0].replace(" buy-and-hold", "")}</tspan> ${money(e.v)}</text>`;
+  }
+  svg += `<g class="cross" style="display:none"><line y1="${m.t}" y2="${H - m.b}" stroke="${css("--axis")}" stroke-width="1"/>` + keys.map(k => `<circle r="4" fill="${css(COL[k])}" stroke="${css("--surface")}" stroke-width="2"/>`).join("") + `</g>`;
+  svg += `<rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent" class="hit"/></svg><div class="tip"></div>`;
+  host.innerHTML = svg;
+  const tip = host.querySelector(".tip"), cross = host.querySelector(".cross"), hit = host.querySelector(".hit"), svgEl = host.querySelector("svg");
+  const idxAt = (s, d) => { let lo = 0, hi = s.t.length - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (new Date(s.t[mid]) < d) lo = mid + 1; else hi = mid; } return lo; };
+  hit.addEventListener("mousemove", (ev) => {
+    const rect = svgEl.getBoundingClientRect(), px = (ev.clientX - rect.left) * (W / rect.width);
+    const d = new Date(t0.getTime() + (px - m.l) / (W - m.l - m.r) * (t1 - t0));
+    const base = EQ[keys[0]], i0 = idxAt(base, d), date = base.t[i0];
+    const cx = x(date);
+    cross.style.display = "";
+    cross.querySelector("line").setAttribute("x1", cx); cross.querySelector("line").setAttribute("x2", cx);
+    const rows = keys.map((k, j) => { const s = EQ[k], i = Math.min(idxAt(s, new Date(date)), s.t.length - 1); const c = cross.querySelectorAll("circle")[j]; c.setAttribute("cx", cx); c.setAttribute("cy", y(s.v[i])); return `<div class="row"><span><i class="sw" style="background:${css(COL[k])}"></i>${names[k].split(",")[0].replace(" buy-and-hold", "")}</span><b>${money(s.v[i])}</b></div>`; });
+    tip.innerHTML = `<div style="color:${css("--muted")};margin-bottom:4px">${date}</div>` + rows.join("");
+    tip.style.display = "block";
+    const left = (cx / W) * rect.width;
+    tip.style.left = Math.min(Math.max(left + 12, 0), rect.width - 190) + "px";
+    tip.style.top = Math.max(0, (ev.clientY - rect.top) - 10) + "px";
+  });
+  hit.addEventListener("mouseleave", () => { tip.style.display = "none"; cross.style.display = "none"; });
+}
+function eqTable(EQ, names) {
+  const keys = Object.keys(EQ);
+  const years = [...new Set(EQ[keys[0]].t.map(t => t.slice(0, 4)))];
+  const lastOfYear = (s, yy) => { let v = null; for (let i = 0; i < s.t.length; i++) if (s.t[i].slice(0, 4) === yy) v = s.v[i]; return v; };
+  return `<div class="tbl"><table><thead><tr><th>Year end</th>${keys.map(k => `<th class="num">${names[k].split(",")[0].replace(" buy-and-hold", "")}</th>`).join("")}</tr></thead><tbody>` +
+    years.map(yy => `<tr><td>${yy}</td>${keys.map(k => `<td class="num">${money(lastOfYear(EQ[k], yy))}</td>`).join("")}</tr>`).join("") + "</tbody></table></div>";
+}
+function barChart(hostId, L) {
+  const host = document.getElementById(hostId);
+  const W = Math.max(320, host.clientWidth), H = 300, m = {t: 16, r: 12, b: 34, l: 58};
+  const vlo = Math.min(...L.map(t => t.pnl), 0), vhi = Math.max(...L.map(t => t.pnl));
+  const y = (v) => m.t + (1 - (v - vlo) / (vhi - vlo)) * (H - m.t - m.b);
+  const n = L.length, bw = (W - m.l - m.r) / n, bar = Math.max(3, bw - 2);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Profit and loss per trade">`;
+  const tks = [-1500, -1000, -500, 0, 250].filter(v => v >= vlo && v <= vhi);
+  for (const v of tks) svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? css("--axis") : css("--grid")}" stroke-width="1"/><text x="${m.l - 8}" y="${y(v) + 4}" text-anchor="end" font-family="${css("--mono")}" font-size="11" fill="${css("--muted")}">${v === 0 ? "0" : money(v)}</text>`;
+  L.forEach((t, i) => {
+    const x0 = m.l + i * bw + (bw - bar) / 2, top = Math.min(y(t.pnl), y(0)), h = Math.max(1, Math.abs(y(t.pnl) - y(0)));
+    const col = t.pnl > 0 ? css("--s1") : css("--s2");
+    svg += `<rect data-i="${i}" x="${x0.toFixed(1)}" y="${top.toFixed(1)}" width="${bar.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${col}"/>`;
+    if (t.pnl < -200) svg += `<text x="${(x0 + bar / 2).toFixed(1)}" y="${(top + h + 13).toFixed(1)}" text-anchor="middle" font-family="${css("--mono")}" font-size="10.5" fill="${css("--ink-2")}">${money(t.pnl)}</text>`;
+  });
+  const yrs = [...new Set(L.map(t => t.entry.slice(0, 4)))];
+  for (const yy of yrs) { const i = L.findIndex(t => t.entry.slice(0, 4) === yy); svg += `<text x="${(m.l + i * bw + 2).toFixed(1)}" y="${H - 8}" font-family="${css("--mono")}" font-size="11" fill="${css("--muted")}">${yy}</text>`; }
+  svg += `<text x="${m.l}" y="${m.t - 4}" font-family="${css("--mono")}" font-size="11" fill="${css("--muted")}">P&amp;L per trade, in order of entry · $15K account, whole contracts</text></svg><div class="tip"></div>`;
+  host.innerHTML = svg;
+  const tip = host.querySelector(".tip"), svgEl = host.querySelector("svg");
+  host.querySelectorAll("rect[data-i]").forEach(r => {
+    r.addEventListener("mousemove", (ev) => {
+      const t = L[+r.dataset.i], rect = svgEl.getBoundingClientRect();
+      tip.innerHTML = `<div style="color:${css("--muted")};margin-bottom:4px">${t.entry} → ${t.exit} (${t.days}d)</div><div class="row"><span>Strike</span><b>$${t.strike} × ${t.n}</b></div><div class="row"><span>TQQQ in → out</span><b>$${t.spot_in} → $${t.spot_out}</b></div><div class="row"><span>Sold / bought</span><b>$${t.sale.toFixed(2)} / $${t.exit_price.toFixed(2)}</b></div><div class="row"><span>IV at entry</span><b>${t.iv != null ? pct(t.iv, 0, false) : "–"}</b></div><div class="row"><span>${t.how === "take_profit" ? "Closed at 50%" : "Expired ITM"}</span><b>${money(t.pnl)}</b></div>`;
+      tip.style.display = "block";
+      tip.style.left = Math.min(Math.max(ev.clientX - rect.left + 12, 0), rect.width - 200) + "px";
+      tip.style.top = Math.max(0, ev.clientY - rect.top - 10) + "px";
+    });
+    r.addEventListener("mouseleave", () => tip.style.display = "none");
+  });
+}
+function ledgerTable(L) {
+  return `<div class="tbl"><table><thead><tr><th>Entry</th><th>Exit</th><th class="num">Strike × n</th><th class="num">Strike/spot</th><th class="num">IV</th><th class="num">Sold</th><th class="num">Bought</th><th class="num">Days</th><th>Outcome</th><th class="num">P&amp;L</th></tr></thead><tbody>` +
+    L.map(t => `<tr><td>${t.entry}</td><td>${t.exit}</td><td class="num">$${t.strike} × ${t.n}</td><td class="num">${(t.moneyness * 100).toFixed(1)}%</td><td class="num">${t.iv != null ? pct(t.iv, 0, false) : "–"}</td><td class="num">$${t.sale.toFixed(2)}</td><td class="num">$${t.exit_price.toFixed(2)}</td><td class="num">${t.days}</td><td>${t.how === "take_profit" ? "closed at 50%" : "expired in the money"}</td><td class="num"><span class="${t.pnl > 0 ? "pos" : "neg"}">${money(t.pnl)}</span></td></tr>`).join("") + "</tbody></table></div>";
+}
+function legend(id, names) { document.getElementById(id).innerHTML = Object.keys(names).map(k => `<span><i style="background:${css(COL[k])}"></i>${names[k]}</span>`).join(""); }
+
+const REAL_EQ = {rules: D.real_eq.rules, wheel: D.real_eq.wheel, TQQQ: D.real_eq.TQQQ, QQQ: D.real_eq.QQQ};
+const PROXY_EQ = {rules: D.proxy_eq.rules, wheel: D.proxy_eq.wheel, TQQQ: D.proxy_eq.TQQQ, QQQ: D.proxy_eq.QQQ};
+legend("lg-real", NAME); legend("lg-proxy", NAMEP);
+const views = {};
+function render() {
+  if (!views["ch-real"]) lineChart("ch-real", REAL_EQ, NAME); else $("#ch-real").innerHTML = eqTable(REAL_EQ, NAME);
+  if (!views["ch-proxy"]) lineChart("ch-proxy", PROXY_EQ, NAMEP); else $("#ch-proxy").innerHTML = eqTable(PROXY_EQ, NAMEP);
+  if (!views["ch-ledger"]) barChart("ch-ledger", L); else $("#ch-ledger").innerHTML = ledgerTable(L);
+}
+document.querySelectorAll("button.tgl").forEach(b => b.addEventListener("click", () => { const id = b.dataset.for; views[id] = !views[id]; b.setAttribute("aria-pressed", String(!!views[id])); b.textContent = views[id] ? "Chart view" : "Table view"; render(); }));
+let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(render, 120); });
+if (window.matchMedia) window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
+new MutationObserver(render).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
+document.fonts && document.fonts.ready.then(render);
+render();
+</script>

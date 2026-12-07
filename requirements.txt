@@ -2,6 +2,8 @@
 pandas
 numpy
 scipy
+statsmodels  # ADF / Engle-Granger cointegration tests
+scikit-learn  # PCA / K-Means / GMM / classifiers (regime_detection)
 
 # --- parquet (default output format) ---
 pyarrow
@@ -18,8 +20,14 @@ jupyterlab
 # --- http, for any non-MCP calls you add later ---
 httpx
 
+# --- TimesFM 3.0 zero-shot vol feature (Apple silicon only; research/sweep_events/timesfm_forecast.py) ---
+timesfm[mlx]
+
 # --- Slack Socket Mode: the paper trader's Exit/P&L buttons (execution/slack_actions.py) ---
 slack_sdk
 
 # --- tests ---
 pytest
+
+# --- xlsx holdings files from SSGA (research/fundamental_ls/gics.py) ---
+openpyxl

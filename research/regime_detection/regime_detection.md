@@ -161,9 +161,16 @@ research/regime_detection/
     pipeline.py                       PCA/K-Means/GMM, stats, forecasting, strategy
     run_replication.py                writes every table as parquet
     regime_detection.ipynb            the exploration and the charts
+    weekly.py                         the weekly analogue of the feature set
+    regime_detection_weekly.ipynb     the same questions at weekly frequency
+    single_name.py                    one stock in the equity slot, with diagnostics
+    sector.py                         the eleven sector SPDRs, daily, side by side
+    regime_detection_sector.ipynb     the sector regime map, breadth, rates, and concordance
+    pca_mechanics.ipynb               the PCA step rebuilt by hand; what it changes and what PC1 is
     raw/                              cached publisher CSVs
 data/regime_panel.parquet             the joined daily panel
 out/regime_detection/*.parquet        one file per table the paper reports
+out/regime_detection/sectors/         the sector tables (python -m research.regime_detection.sector)
 ```
 
 Reproduce from scratch:

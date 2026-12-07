@@ -28,6 +28,13 @@ python research/sweep_events/plot_events.py   # price panels around each signal
 | `jump_sweeps.md` | the second spec — bearish sweeps, adaptive exit, sells into the move |
 | `build_dashboard_trades.py` | builds `dashboard_trades.parquet` — the 56-column log every study reads |
 | `stopping.py` / `stopping.md` | grid- and cost-aware exit harness; why the exit cannot be learned here |
+| `underlying_drift.py` / `UNDERLYING_DRIFT.md` | the entry scored in the stock: sigma units, beta-adjusted, same-name placebo — null at ±0.07σ |
+| `fetch_badge_flow.py` | caches the population the **live alerter** screens — vendor badge at $1M, not ISO (`data/badge_flow/`) |
+| `alert_bursts.py` / `ALERT_BURSTS.md` / `alert_bursts.ipynb` | do consecutive alerts on one name beat one alert? Null to ±0.44% intraday; a burst marks a move already made |
+| `ask_minutes.py` / `ASK_MINUTES.md` | minute-by-minute after an ASK print, dte < 14: flat to 5 min; the only positive cell in this directory is `dte < 5` at 10-30 min, and it is a quarter MU |
+| `vol_model.py` / `VOL_MODEL.md` | HAR + VIX realised-vol model for SPY (2016-, OOS R² 0.62 at 5 sessions); the ISO sweep count as a feature — t 4 in sample, DM t −1.9 out of sample |
+| `timesfm_forecast.py` / `TIMESFM.md` | TimesFM 3.0 zero-shot forecast of SPY log variance as a feature in the vol model: raw it is a learned HAR and worse at five sessions; stacked it adds 2 R² points on close-to-close five-session variance and nothing else once the pretraining period is excluded |
+| `ROADMAP.md` | **what is settled, what is open and ranked, and the protocol every next test follows** |
 
 ## Causality
 

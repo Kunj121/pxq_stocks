@@ -37,6 +37,29 @@ python research/sweep_events/plot_events.py --since 2026-06-01 --until 2026-06-3
 
 Outputs land in `out/sweep_events/`. Everything tabular is parquet.
 
+## Score the entry in the underlying first
+
+Any claim that a sweep predicts direction is tested in the stock, not the option: sigma-scaled
+move at 1/5/10/20 sessions, beta-adjusted, paired against the same name on random sessions,
+clustered by ticker-week. `python research/sweep_events/underlying_drift.py --update` extends
+the flow cache and rescores; verdict and method in
+[`UNDERLYING_DRIFT.md`](../../../research/sweep_events/UNDERLYING_DRIFT.md). Use
+`adjustment="split"` for daily bars whenever a vendor spot is the reference price.
+
+## Option marks: use the traded bars, not the model
+
+Alpaca serves real 15-minute bars for **expired** option contracts, so any P&L or exit
+question should be answered on traded prices rather than the frozen-IV Black-Scholes
+path the dashboard draws (that path is for reconciling old numbers only).
+
+```bash
+python research/option_exit/fetch_option_bars.py     # caches data/option_exit/option_bars_15min.parquet
+python research/option_exit/real_marks.py --quick    # real-mark paths, mark error, exit arms
+```
+
+Verdicts and method are in [`research/option_exit/REAL_MARKS.md`](../../../research/option_exit/REAL_MARKS.md);
+the live exit monitor is `research/option_exit/exit_monitor.py`.
+
 ## Adding sweeps
 
 Transcribe from the Quant Data **golden_sweep** tab into the `SWEEPS` list in

@@ -83,6 +83,48 @@ def ingest(dump_dir: str | Path, symbols: set[str] | None = None) -> pd.DataFram
     return frame
 
 
+def merge(dump_dir: str | Path, symbols: set[str] | None = None) -> pd.DataFrame:
+    """Fold new calendar dumps INTO the existing store, keyed by the report event.
+
+    `ingest()` rebuilds the store from whatever dumps are in one directory, so a
+    partial re-pull (one window, or `get_earnings_results` for a few names) would
+    throw away everything else. This keeps the existing rows and lets the new pull
+    win on (symbol, fiscal_year, quarter) — the vendor moves a date as a quarter
+    approaches (META's Q3 2026 sat at a 2026-10-28 placeholder for a month before
+    the verified 2026-10-21 appeared), so the key is the event, not the date.
+    """
+    files = sorted(glob.glob(f"{dump_dir}/*get_earnings_calendar-*.txt"))
+    if not files:
+        raise FileNotFoundError(f"no get_earnings_calendar dumps under {dump_dir}")
+    rows = []
+    for path in files:
+        for rec in json.load(open(path))["data"]["results"]:
+            if symbols and rec["symbol"] not in symbols:
+                continue
+            report = rec["report"]
+            rows.append({"symbol": rec["symbol"], "date": report["date"], "timing": report.get("timing"),
+                         "verified": bool(report.get("verified")), "fiscal_year": rec["year"], "quarter": rec["quarter"],
+                         "eps_estimate": rec["eps"].get("estimate"), "eps_actual": rec["eps"].get("actual")})
+    new = pd.DataFrame(rows).drop_duplicates(subset=["symbol", "fiscal_year", "quarter"], keep="last")
+    new["date"] = pd.to_datetime(new["date"])
+    for c in ("eps_estimate", "eps_actual"):
+        new[c] = pd.to_numeric(new[c], errors="coerce")
+    old = frame() if STORE.exists() else new.iloc[0:0]
+    old = old.copy()
+    for c in ("eps_estimate", "eps_actual"):          # the first ingest left these as strings
+        old[c] = pd.to_numeric(old[c], errors="coerce")
+    keep = old.merge(new[["symbol", "fiscal_year", "quarter"]], on=["symbol", "fiscal_year", "quarter"],
+                     how="left", indicator=True)
+    keep = keep[keep["_merge"] == "left_only"].drop(columns="_merge")
+    out = (pd.concat([keep, new], ignore_index=True)
+           .drop_duplicates(subset=["symbol", "fiscal_year", "quarter"], keep="last")
+           .sort_values(["symbol", "date"]).reset_index(drop=True))
+    out["timing"] = out["timing"].fillna("pm")
+    out["reported_at"] = out["date"] + pd.to_timedelta(out["timing"].map({"am": OPEN_HOUR, "pm": CLOSE_HOUR}), unit="h")
+    out.to_parquet(STORE, index=False)
+    return out
+
+
 def frame() -> pd.DataFrame:
     if not STORE.exists():
         raise FileNotFoundError(f"{STORE} missing — run ingest() first")

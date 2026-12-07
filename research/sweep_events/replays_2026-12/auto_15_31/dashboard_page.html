@@ -1,0 +1,724 @@
+<meta name="dash-one-writer">
+<meta name="dash-form" content="freeform">
+<style>
+.sg { display: grid; gap: var(--cds-gap-xl); max-width: 1100px; }
+.sg h1 { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); margin: 0; text-wrap: balance; }
+.sg h2 { font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); margin: 0; text-wrap: balance; }
+.sg p { margin: 0; max-width: 72ch; }
+.sg .lede { color: var(--color-fg); font-size: var(--cds-font-size-body); }
+.sg .muted { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+.sg .num { font-variant-numeric: tabular-nums; }
+.sg .head { display: grid; gap: var(--cds-gap-sm); }
+.sg .switch { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); width: fit-content; }
+.sg .switch button { font: inherit; font-size: var(--cds-font-size-body); color: var(--color-fg-muted); background: none; border: 0; border-radius: calc(var(--cds-radius) - 2px); padding: 6px 14px; cursor: pointer; }
+.sg .switch button[aria-pressed="true"] { background: var(--color-panel); color: var(--color-fg); box-shadow: 0 0 0 1px var(--color-border-line); }
+.sg .switch button:focus-visible { outline: 2px solid var(--color-fg); outline-offset: 1px; }
+.sg .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--cds-gap-md); }
+.sg .tile { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); display: grid; gap: 4px; align-content: start; min-width: 0; }
+.sg .tile .k { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.sg .tile .v { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.sg .tile .n { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.sg .good { color: var(--color-ok); } .sg .bad { color: var(--color-bad); }
+.sg section { display: grid; gap: var(--cds-gap-sm); min-width: 0; }
+.sg .chart { position: relative; min-height: 260px; min-width: 0; }
+.sg .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.sg .chart text { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); }
+.sg .chart .axis path, .sg .chart .axis line { stroke: var(--cds-chart-axis); }
+.sg .chart .grid line { stroke: var(--cds-chart-grid); }
+.sg .tip { position: absolute; pointer-events: none; background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: var(--cds-radius); padding: 6px 8px; font-size: var(--cds-font-size-caption); color: var(--color-fg); white-space: nowrap; font-variant-numeric: tabular-nums; z-index: 2; }
+.sg .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--cds-gap-xl); }
+.sg .legend { display: flex; gap: var(--cds-gap-md); flex-wrap: wrap; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.sg .legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sg .legend i { display: inline-block; width: 14px; height: 0; border-top: 2px solid var(--c); }
+.sg .legend i.band { height: 9px; border: 0; background: var(--c); opacity: .25; }
+.sg .legend i.dash { border-top-style: dashed; }
+.sg .tablewrap { overflow-x: auto; max-height: 520px; overflow-y: auto; border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); }
+.sg table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: var(--cds-font-size-caption); }
+.sg th, .sg td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--color-border-line); white-space: nowrap; }
+.sg th:first-child, .sg td:first-child, .sg th.l, .sg td.l { text-align: left; }
+.sg thead th { position: sticky; top: 0; background: var(--color-panel); font-weight: var(--cds-font-weight-medium); color: var(--color-fg-muted); }
+.sg tbody tr.pick { cursor: pointer; }
+.sg tbody tr.pick:hover { background: var(--color-panel); }
+.sg tbody tr[aria-selected="true"] { background: var(--color-panel); box-shadow: inset 3px 0 0 var(--color-fg); }
+.sg details summary { cursor: pointer; color: var(--color-fg-muted); }
+.sg details[open] summary { margin-bottom: var(--cds-gap-sm); }
+.sg .err { color: var(--color-bad); font-size: var(--cds-font-size-caption); }
+</style>
+
+<div class="sg">
+  <header class="head" id="top">
+    <h1>AUTO 15–31 day prints, ≥ $1M</h1>
+    <p class="lede">Every AUTO-routed golden-badge print from Dec 2024 to Dec 4, 2026 that our alerter would have posted if its window ran to 31 days, replayed with the paper trader's own entry and exits. Today the alerter stops AUTO at 14 days, so none of these trade.</p>
+    <p class="lede" id="takeaway">For <b data-draw="sidename">—</b>, the current AUTO exit makes <b class="num" data-draw="k-live" data-source="kpi" data-field="live_avg" data-row="0">—</b> a lot (t <span class="num" data-draw="k-live-t" data-source="kpi" data-field="live_t" data-row="0">—</span>, <span class="num" data-draw="k-entered" data-source="kpi" data-field="entered" data-row="0">—</span> trades). Held for days the average is <b class="num" data-draw="k-d10" data-source="kpi" data-field="d10_avg" data-row="0">—</b> at 10 days, but the typical trade is <b class="num" data-draw="k-d10med" data-source="kpi" data-field="d10_med" data-row="0">—</b>, and without the 5 best trades the average is <b class="num" data-draw="k-d10x" data-source="kpi" data-field="d10_ex_top5" data-row="0">—</b>.</p>
+    <div class="switch" role="group" aria-label="Calls or puts" id="side-switch">
+      <button type="button" data-side="C" aria-pressed="true">Calls</button>
+      <button type="button" data-side="P" aria-pressed="false">Puts</button>
+    </div>
+  </header>
+
+  <div class="tiles" id="tiles">
+    <div class="tile"><div class="k">Prints that passed the screen</div><div class="v" data-draw="t-prints" data-source="kpi" data-field="prints" data-row="0">—</div><div class="n"><span data-draw="t-entered" data-source="kpi" data-field="entered" data-row="0">—</span> entered; the rest parked or the mid limit never filled</div></div>
+    <div class="tile"><div class="k">Avg per lot, current exit</div><div class="v" data-draw="t-live" data-source="kpi" data-field="live_avg" data-row="0">—</div><div class="n">t <span data-draw="t-live-t" data-source="kpi" data-field="live_t" data-row="0">—</span>, clustered by session</div></div>
+    <div class="tile"><div class="k">Win rate, current exit</div><div class="v" data-draw="t-win" data-source="kpi" data-field="live_win" data-row="0">—</div><div class="n">sold above the fill</div></div>
+    <div class="tile"><div class="k">$100k at ¼ Kelly</div><div class="v" data-draw="t-eq" data-source="kpi" data-field="eq_end" data-row="0">—</div><div class="n">2.2% a trade, current exit, compounded</div></div>
+    <div class="tile"><div class="k">Avg at 10 days</div><div class="v" data-draw="t-d10" data-source="kpi" data-field="d10_avg" data-row="0">—</div><div class="n">median <span data-draw="t-d10med" data-source="kpi" data-field="d10_med" data-row="0">—</span>, option VWAP vs fill</div></div>
+  </div>
+
+  <section id="horizon">
+    <h2>Return by how long the option is held</h2>
+    <p class="muted">Same entries throughout. Up to 15:50 the mark is the bid, what a sale would get. From day 1 it is that day's volume-weighted price, before paying any spread to get out. Band is the 95% interval on the average.</p>
+    <div class="legend"><span><i class="c0"></i>Average</span><span><i class="band c0"></i>95% interval</span><span><i class="dash" style="--c:var(--cds-chart-muted)"></i>Median</span></div>
+    <div class="chart" data-draw="horizon-chart" data-source="horizon"></div>
+    <p class="muted">At expiry (contracts that have expired): average <span class="num" data-draw="k-exp" data-source="kpi" data-field="exp_avg" data-row="0">—</span>, median <span class="num" data-draw="k-expmed" data-source="kpi" data-field="exp_med" data-row="0">—</span>.</p>
+  </section>
+
+  <section id="stock">
+    <h2>How the stock moves after the print</h2>
+    <p class="muted">The underlying from its price at the print, signed so that up counts for calls and down counts for puts: above zero means the stock went the way the option bet. All screened prints, entered or not. The dashed line takes out SPY's move over the same window. Band is the 95% interval.</p>
+    <p class="lede">By 10 sessions the stock had moved <b class="num" data-draw="s-d10" data-source="stockh" data-field="mean" data-where="h=d10">—</b> the option's way (t <span class="num" data-draw="s-d10-t" data-source="stockh" data-field="t" data-where="h=d10">—</span>), <b class="num" data-draw="s-d10-x" data-source="stockh" data-field="excess" data-where="h=d10">—</b> after taking out SPY, and went the right way <span class="num" data-draw="s-d10-w" data-source="stockh" data-field="right_way" data-where="h=d10">—</span> of the time.</p>
+    <div class="legend"><span><i class="c0"></i>Stock, signed</span><span><i class="band c0"></i>95% interval</span><span><i class="dash c1"></i>Stock minus SPY, signed</span></div>
+    <div class="chart" data-draw="stock-chart" data-source="stockh"></div>
+  </section>
+
+  <section id="ratio">
+    <h2>Bet size against company size</h2>
+    <p class="muted">Each print's premium divided by the company's market cap at the time, in dollars of premium per $1M of market cap. All prints are split into fifths by that ratio, the same cut for calls and puts. A high ratio mostly means a smaller, more volatile company, whose options have fatter winners, so read the median beside the average.</p>
+    <div class="legend"><span><i class="c0"></i>Average at 10 days</span><span><i class="c1"></i>Median at 10 days</span></div>
+    <div class="chart" data-draw="ratio-chart" data-source="ratioq" style="min-height:220px"></div>
+    <div class="tablewrap" style="max-height:none">
+      <table data-source="ratioq" data-row-key="fifth">
+        <thead><tr><th data-field="fifth" class="l">Fifth</th><th data-field="range" class="l">Premium per $1M of cap</th><th data-field="n">Trades</th><th data-field="live">Current exit</th><th data-field="d10">Option, 10 days</th><th data-field="d10_med">Median</th><th data-field="sx10">Stock vs SPY, 10 days</th></tr></thead>
+        <tbody data-draw="ratio-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="two">
+    <section id="rules">
+      <h2>Exit rules on the same entries</h2>
+      <p class="muted">Average per lot with its 95% interval. "Current" is what the trader runs on AUTO over 7 days: target 0.2σ × √3, stop band after 3 hours, out by 15:50.</p>
+      <div class="chart" data-draw="rules-chart" data-source="rules" style="min-height:220px"></div>
+    </section>
+    <section id="equity">
+      <h2>$100k at ¼ Kelly, current exit</h2>
+      <p class="muted">2.2% of the account a trade, trades on the same day sized off that morning.</p>
+      <div class="chart" data-draw="equity-chart" data-source="equity" style="min-height:220px"></div>
+    </section>
+  </div>
+
+  <section id="hist">
+    <h2>Where the 10-day results land</h2>
+    <p class="muted">Each bar counts trades by their return after 10 trading days. A few 4–5x winners sit far to the right of a pile near −50% to −100%.</p>
+    <div class="chart" data-draw="hist-chart" data-source="hist10" style="min-height:220px"></div>
+  </section>
+
+  <section id="cuts">
+    <h2>By year, days to expiry and premium</h2>
+    <p class="muted">"2025" includes 10 prints from December 2024.</p>
+    <div class="tablewrap" style="max-height:none">
+      <table data-source="cuts" data-row-key="key">
+        <thead><tr><th data-field="cut" class="l">Cut</th><th data-field="group" class="l">Group</th><th data-field="n">Trades</th><th data-field="live">Current exit</th><th data-field="live_t">t</th><th data-field="close">Held to 15:50</th><th data-field="d5">5 days</th><th data-field="d10">10 days</th></tr></thead>
+        <tbody data-draw="cuts-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="trades">
+    <h2>Every trade</h2>
+    <p class="muted">Pick a row to see the bid against the fill through the day. Sorted by the current exit's result.</p>
+    <div class="chart" data-draw="path-chart" data-source="trades" style="min-height:200px"></div>
+    <div class="tablewrap">
+      <table data-source="trades" data-row-key="id">
+        <thead><tr><th data-field="session" class="l">Date</th><th data-field="contract" class="l">Contract</th><th data-field="premium">Premium</th><th data-field="print_time">Time</th><th data-field="fill">Fill</th><th data-field="r_live">Current exit</th><th data-field="how_live" class="l">How</th><th data-field="r_close">15:50</th><th data-field="d1">1 day</th><th data-field="d5">5 days</th><th data-field="d10">10 days</th></tr></thead>
+        <tbody data-draw="trades-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <details id="method">
+    <summary>How this was replayed</summary>
+    <p class="muted">Population: Quant Data golden-badge flow screened like the alerter (premium ≥ $1M, bought at or above the ask, AUTO route, 15–31 days to expiry, 09:30–15:30, first print per contract per session). Entry: 40 s after the print; waits while the mid is more than 3% above the sweep's price or the spread is over 4%; spreads of 2–4% rest a limit at the mid for 10 minutes (filled when a later trade prints at or below it), tighter ones pay the ask. Exits use the bid from each contract's trade tape. The stock section starts from the last 1-minute SIP close at the print, uses the day's closes after it (split-adjusted), and does the same for SPY. Market cap at the print is the company's market cap on Dec 4, 2026 (Robinhood) carried back by split-adjusted prices; it ignores share issuance or buybacks since, and has nothing for SATS (ticker since reused), the DRAM and PPLT funds, and BRK.B. Multi-day marks are Alpaca daily option bars (volume-weighted price), so they skip the cost of selling at the bid. σ1h is the option's expected one-hour move from the print's IV and delta. All of this is in-sample history; nothing here has been traded.</p>
+  </details>
+</div>
+
+<script>
+window.SG = (() => {
+  const side = () => (dash.params().side === 'P' ? 'P' : 'C');
+  const rows = (d) => d.filter((r) => r.entered && r.side === side());
+  const mean = (a) => (a.length ? d3.mean(a) : null);
+  // t on the mean, clustered by session: trades on one day are not independent
+  const clt = (pairs) => {
+    if (pairs.length < 3) return null;
+    const m = d3.mean(pairs, (p) => p[0]);
+    const g = d3.rollup(pairs, (v) => d3.sum(v, (p) => p[0] - m), (p) => p[1]);
+    const se = Math.sqrt(d3.sum([...g.values()], (s) => s * s)) / pairs.length;
+    return se > 0 ? { t: m / se, se } : null;
+  };
+  const pct = (v, k = 1) => (v == null || isNaN(v) ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v * 100).toFixed(k) + '%');
+  const usd = (v) => (v == null ? '—' : '$' + d3.format(',.0f')(v));
+  // trades shown in the table, best current-exit result first; the chart opens on the worst
+  const shown = (d) => rows(d).sort((a, b) => d3.descending(a.r_live, b.r_live));
+  const pick = { id: null };
+  const picked = (d) => {
+    const r = shown(d);
+    if (!r.some((x) => x.id === pick.id)) pick.id = r.length ? r[r.length - 1].id : null;
+    return pick.id;
+  };
+  return { side, rows, mean, clt, pct, usd, shown, pick, picked };
+})();
+
+dash.calc('kpi', {
+  title: 'Headline figures for the chosen side',
+  description: 'Counts, current-exit average with session-clustered t, win rate, 10-day and expiry marks, and $100k at a quarter Kelly.',
+  inputs: ['trades'],
+  fn: (trades) => {
+    const s = SG.side();
+    const all = trades.filter((r) => r.side === s);
+    const ent = all.filter((r) => r.entered);
+    const live = ent.map((r) => [r.r_live, r.session]);
+    const c = SG.clt(live);
+    const d10 = ent.filter((r) => r.d10 != null).map((r) => r.d10).sort(d3.descending);
+    const exp = ent.filter((r) => r.expiry_close != null).map((r) => r.expiry_close);
+    let eq = 100000;
+    const f = 0.25 * (0.36 - 0.64 / 2.34);
+    for (const [, g] of d3.groups(ent, (r) => r.session).sort((a, b) => d3.ascending(a[0], b[0]))) {
+      const w = Math.min(f, 1 / g.length);
+      eq *= 1 + w * d3.sum(g, (r) => r.r_live);
+    }
+    return [{
+      side: s, prints: all.length, entered: ent.length,
+      live_avg: SG.mean(live.map((p) => p[0])), live_t: c ? c.t : null,
+      live_win: ent.length ? ent.filter((r) => r.r_live > 0).length / ent.length : null,
+      d10_avg: SG.mean(d10), d10_med: d10.length ? d3.median(d10) : null, d10_ex_top5: SG.mean(d10.slice(5)),
+      exp_avg: SG.mean(exp), exp_med: exp.length ? d3.median(exp) : null, eq_end: eq,
+    }];
+  },
+});
+
+dash.calc('horizon', {
+  title: 'Return by holding time',
+  description: 'Average, median and 95% interval (session-clustered) of the return from the fill at each checkpoint, for the chosen side.',
+  inputs: ['trades'],
+  fn: (trades) => {
+    const ent = trades.filter((r) => r.entered && r.side === SG.side());
+    const H = [['b15', '15 min'], ['b30', '30 min'], ['b60', '1 h'], ['b120', '2 h'], ['r_close', '15:50'], ['d1', '1 day'], ['d2', '2 days'], ['d3', '3 days'], ['d5', '5 days'], ['d10', '10 days']];
+    return H.map(([k, label], i) => {
+      const p = ent.filter((r) => r[k] != null).map((r) => [r[k], r.session]);
+      const m = SG.mean(p.map((x) => x[0]));
+      const c = SG.clt(p);
+      return { step: i, label, mean: m, median: p.length ? d3.median(p, (x) => x[0]) : null,
+        lo: c ? m - 1.96 * c.se : null, hi: c ? m + 1.96 * c.se : null, n: p.length };
+    });
+  },
+});
+
+dash.calc('rules', {
+  title: 'Exit rules compared',
+  description: 'Average per lot under four exits on the same entries, with session-clustered 95% interval, win rate and each year.',
+  inputs: ['trades'],
+  fn: (trades) => {
+    const ent = trades.filter((r) => r.entered && r.side === SG.side());
+    const R = [['r_live', 'Current: 0.2σ·√3, band after 3 h'], ['r_03', 'Target 0.3σ·√3'], ['r_1h', 'Short-dated rule: 0.2σ, band after 1 h'], ['r_close', 'No target or band, out at 15:50']];
+    return R.map(([k, label]) => {
+      const p = ent.filter((r) => r[k] != null).map((r) => [r[k], r.session]);
+      const m = SG.mean(p.map((x) => x[0]));
+      const c = SG.clt(p);
+      const by = (y) => SG.mean(ent.filter((r) => r.year === y && r[k] != null).map((r) => r[k]));
+      return { rule: k, label, mean: m, t: c ? c.t : null, lo: c ? m - 1.96 * c.se : null, hi: c ? m + 1.96 * c.se : null,
+        win: p.length ? p.filter((x) => x[0] > 0).length / p.length : null, y2025: by('2025'), y2026: by('2026'), n: p.length };
+    });
+  },
+});
+
+dash.calc('equity', {
+  title: '$100k at a quarter Kelly',
+  description: 'Account after each session under the current exit: 2.2% of the morning balance a trade, same-day trades sized together, capped at the whole account.',
+  inputs: ['trades'],
+  fn: (trades) => {
+    const ent = trades.filter((r) => r.entered && r.side === SG.side());
+    const f = 0.25 * (0.36 - 0.64 / 2.34);
+    let eq = 100000;
+    const out = [{ session: '2024-12-01', equity: eq }];
+    for (const [s, g] of d3.groups(ent, (r) => r.session).sort((a, b) => d3.ascending(a[0], b[0]))) {
+      const w = Math.min(f, 1 / g.length);
+      eq *= 1 + w * d3.sum(g, (r) => r.r_live);
+      out.push({ session: s, equity: eq });
+    }
+    return out;
+  },
+});
+
+dash.calc('hist10', {
+  title: '10-day returns, binned',
+  description: 'Trades counted by their return after 10 trading days, in 25-point bins, the last bin open-ended.',
+  inputs: ['trades'],
+  fn: (trades) => {
+    const v = trades.filter((r) => r.entered && r.side === SG.side() && r.d10 != null).map((r) => r.d10);
+    const edges = d3.range(-1, 2.01, 0.25);
+    return edges.slice(0, -1).map((lo, i) => {
+      const hi = edges[i + 1];
+      const last = i === edges.length - 2;
+      return { lo, hi: last ? null : hi, n: v.filter((x) => x >= lo && (last || x < hi)).length };
+    });
+  },
+});
+
+dash.calc('cuts', {
+  title: 'Results by year, days to expiry and premium',
+  description: 'Trades, current-exit average with session-clustered t, and held-to-close, 5-day and 10-day averages, per group, for the chosen side.',
+  inputs: ['trades'],
+  fn: (trades) => {
+    const ent = trades.filter((r) => r.entered && r.side === SG.side());
+    const C = [
+      ['Year', (r) => r.year],
+      ['Days to expiry', (r) => (r.dte < 22 ? '15–21' : '22–31')],
+      ['Premium', (r) => (r.premium < 2e6 ? '$1–2M' : r.premium < 5e6 ? '$2–5M' : '$5M+')],
+    ];
+    const out = [];
+    for (const [cut, key] of C) {
+      for (const [group, g] of d3.groups(ent, key).sort((a, b) => d3.ascending(a[0], b[0]))) {
+        const c = SG.clt(g.map((r) => [r.r_live, r.session]));
+        const m = (k) => SG.mean(g.filter((r) => r[k] != null).map((r) => r[k]));
+        out.push({ key: cut + ': ' + group, cut, group, n: g.length, live: m('r_live'), live_t: c ? c.t : null, close: m('r_close'), d5: m('d5'), d10: m('d10') });
+      }
+    }
+    return out;
+  },
+});
+
+dash.calc('stockh', {
+  title: 'The stock after the print, signed',
+  description: "The underlying's move from the print, up for calls and down for puts counted as positive, raw and minus SPY, with session-clustered 95% interval and the share that went the option's way.",
+  inputs: ['stock'],
+  fn: (stock) => {
+    const s = SG.side(), sign = s === 'C' ? 1 : -1;
+    const g = stock.filter((r) => r.side === s);
+    const H = [['m15', '15 min'], ['m30', '30 min'], ['m60', '1 h'], ['m120', '2 h'], ['close', 'Close'], ['d1', '1 day'], ['d2', '2 days'], ['d3', '3 days'], ['d5', '5 days'], ['d10', '10 days']];
+    return H.map(([h, label], i) => {
+      const p = g.filter((r) => r['stock_' + h] != null).map((r) => [sign * r['stock_' + h], r.session]);
+      const x = g.filter((r) => r['stock_' + h] != null && r['spy_' + h] != null).map((r) => [sign * (r['stock_' + h] - r['spy_' + h]), r.session]);
+      const m = SG.mean(p.map((v) => v[0])), c = SG.clt(p), cx = SG.clt(x);
+      return { h, step: i, label, mean: m, t: c ? c.t : null, lo: c ? m - 1.96 * c.se : null, hi: c ? m + 1.96 * c.se : null,
+        median: p.length ? d3.median(p, (v) => v[0]) : null, excess: SG.mean(x.map((v) => v[0])), excess_t: cx ? cx.t : null,
+        right_way: p.length ? p.filter((v) => v[0] > 0).length / p.length : null, n: p.length };
+    });
+  },
+});
+
+dash.calc('ratioq', {
+  title: 'Results by premium per $1M of market cap',
+  description: 'Prints split into fifths by premium / market cap at the print (cut over all prints), then for the chosen side: entered trades, current-exit and 10-day option averages, the 10-day median, and the stock against SPY at 10 days, signed.',
+  inputs: ['trades', 'stock', 'mcap'],
+  fn: (trades, stock, mcap) => {
+    const s = SG.side(), sign = s === 'C' ? 1 : -1;
+    const ratio = new Map(mcap.filter((r) => r.premium_per_1m_cap != null).map((r) => [r.id, r.premium_per_1m_cap]));
+    const st = new Map(stock.map((r) => [r.id, r]));
+    const all = [...ratio.values()].sort(d3.ascending);
+    const e = [0, 0.2, 0.4, 0.6, 0.8, 1].map((p) => d3.quantileSorted(all, p));
+    const names = ['1 smallest', '2', '3', '4', '5 largest'];
+    const fmt = (v) => '$' + (v < 10 ? v.toFixed(2) : v.toFixed(0));
+    return names.map((fifth, i) => {
+      const inQ = (id) => { const v = ratio.get(id); return v != null && v >= e[i] && (i === 4 ? v <= e[5] : v < e[i + 1]); };
+      const prints = trades.filter((r) => r.side === s && inQ(r.id));
+      const ent = prints.filter((r) => r.entered);
+      const d10 = ent.filter((r) => r.d10 != null).map((r) => r.d10);
+      const sx = prints.map((r) => st.get(r.id)).filter((x) => x && x.stock_d10 != null && x.spy_d10 != null).map((x) => sign * (x.stock_d10 - x.spy_d10));
+      return { fifth, range: fmt(e[i]) + '–' + fmt(e[i + 1]), n: ent.length, live: SG.mean(ent.map((r) => r.r_live)),
+        d10: SG.mean(d10), d10_med: d10.length ? d3.median(d10) : null, sx10: SG.mean(sx) };
+    });
+  },
+});
+
+// side switch: listens, sets aria-pressed, changes the filter
+for (const b of document.querySelectorAll('#side-switch button')) {
+  b.addEventListener('click', () => {
+    for (const o of document.querySelectorAll('#side-switch button')) o.setAttribute('aria-pressed', String(o === b));
+    dash.setParams({ side: b.dataset.side });
+  });
+}
+dash.onData(() => {
+  for (const i of document.querySelectorAll('.sg .legend i.c0')) i.style.setProperty('--c', dash.colors[0]);
+  for (const i of document.querySelectorAll('.sg .legend i.c1')) i.style.setProperty('--c', dash.colors[1]);
+  for (const o of document.querySelectorAll('#side-switch button')) o.setAttribute('aria-pressed', String(o.dataset.side === SG.side()));
+});
+</script>
+
+<script>
+(() => {
+  const k = (field, fmt) => (el) => {
+    const d = dash.data('kpi');
+    if (d.status !== 'ok' || !d.data.length) { el.textContent = '—'; return; }
+    const v = d.data[0][field];
+    el.textContent = fmt(v);
+    el.classList.toggle('good', false); el.classList.toggle('bad', false);
+  };
+  const signed = (field) => (el) => {
+    k(field, (v) => SG.pct(v))(el);
+    const d = dash.data('kpi');
+    if (d.status === 'ok' && d.data.length && d.data[0][field] != null) {
+      el.classList.toggle('good', d.data[0][field] > 0);
+      el.classList.toggle('bad', d.data[0][field] < 0);
+    }
+  };
+  const tfmt = (v) => (v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(1));
+  const sh = (field, fmt, good) => (el) => {
+    const d = dash.data('stockh');
+    const r = d.status === 'ok' ? d.data.find((x) => x.h === 'd10') : null;
+    el.textContent = r ? fmt(r[field]) : '—';
+    el.classList.toggle('good', !!(good && r && r[field] > 0));
+    el.classList.toggle('bad', !!(good && r && r[field] < 0));
+  };
+  const bp = (v) => (v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v * 100).toFixed(2) + '%');
+  dash.draw('s-d10', sh('mean', bp, true));
+  dash.draw('s-d10-t', sh('t', (v) => (v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(1))));
+  dash.draw('s-d10-x', sh('excess', bp, true));
+  dash.draw('s-d10-w', sh('right_way', (v) => (v == null ? '—' : Math.round(v * 100) + '%')));
+  dash.draw('sidename', (el) => { el.textContent = SG.side() === 'P' ? 'puts' : 'calls'; });
+  dash.draw('k-live', signed('live_avg'));
+  dash.draw('k-live-t', k('live_t', tfmt));
+  dash.draw('k-entered', k('entered', (v) => d3.format(',')(v)));
+  dash.draw('k-d10', signed('d10_avg'));
+  dash.draw('k-d10med', signed('d10_med'));
+  dash.draw('k-d10x', signed('d10_ex_top5'));
+  dash.draw('k-exp', signed('exp_avg'));
+  dash.draw('k-expmed', signed('exp_med'));
+  dash.draw('t-prints', k('prints', (v) => d3.format(',')(v)));
+  dash.draw('t-entered', k('entered', (v) => d3.format(',')(v)));
+  dash.draw('t-live', signed('live_avg'));
+  dash.draw('t-live-t', k('live_t', tfmt));
+  dash.draw('t-win', k('live_win', (v) => (v == null ? '—' : Math.round(v * 100) + '%')));
+  dash.draw('t-eq', (el) => {
+    k('eq_end', (v) => SG.usd(v))(el);
+    const d = dash.data('kpi');
+    if (d.status === 'ok' && d.data.length) { el.classList.toggle('good', d.data[0].eq_end > 1e5); el.classList.toggle('bad', d.data[0].eq_end < 1e5); }
+  });
+  dash.draw('t-d10', signed('d10_avg'));
+  dash.draw('t-d10med', k('d10_med', (v) => SG.pct(v)));
+})();
+</script>
+
+<script>
+(() => {
+  const C0 = () => dash.colors[0];
+  const margin = (svg, labels) => {
+    // left margin from the widest tick label as drawn
+    const t = svg.append('text').attr('opacity', 0);
+    let w = 0;
+    for (const s of labels) { t.text(s); w = Math.max(w, t.node().getComputedTextLength()); }
+    t.remove();
+    return Math.ceil(w) + 10;
+  };
+  const tipOf = (el) => d3.select(el).selectAll('div.tip').data([0]).join('div').attr('class', 'tip').style('display', 'none');
+  const placeTip = (el, tip, x, y, html) => {
+    tip.style('display', null).html('');
+    for (const line of html) tip.append('div').text(line);
+    const w = tip.node().offsetWidth, W = el.clientWidth;
+    tip.style('left', Math.max(0, Math.min(W - w, x + 12)) + 'px').style('top', Math.max(0, y - 10) + 'px');
+  };
+  const failed = (el, d, what) => {
+    d3.select(el).selectAll('*').remove();
+    if (d.status === 'error') d3.select(el).append('p').attr('class', 'err').text(`The ${what} didn't load.`);
+    else d3.select(el).text('—');
+  };
+  const pctAxis = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(Math.round(v * 100)) + '%';
+
+  dash.draw('horizon-chart', (el) => {
+    const d = dash.data('horizon');
+    if (d.status !== 'ok') return failed(el, d, 'holding-time chart');
+    const rows = d.data.filter((r) => r.mean != null);
+    d3.select(el).selectAll('svg,p').remove();
+    const W = Math.max(300, el.clientWidth), H = 280;
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('role', 'img')
+      .attr('aria-label', 'Average and median return from the fill at each holding time, from 15 minutes to 10 days');
+    const vals = rows.flatMap((r) => [r.lo, r.hi, r.median, r.mean]).filter((v) => v != null).concat([0]);
+    const y = d3.scaleLinear().domain(d3.extent(vals)).nice();
+    const ticks = y.ticks(6);
+    const L = margin(svg, ticks.map(pctAxis)), R = 12, T = 10, B = 28;
+    y.range([H - B, T]);
+    const x = d3.scalePoint().domain(rows.map((r) => r.label)).range([L, W - R]).padding(0.3);
+    svg.append('g').attr('class', 'grid').selectAll('line').data(ticks).join('line')
+      .attr('x1', L).attr('x2', W - R).attr('y1', y).attr('y2', y);
+    svg.append('line').attr('x1', L).attr('x2', W - R).attr('y1', y(0)).attr('y2', y(0)).style('stroke', 'var(--cds-chart-reference)');
+    svg.append('g').selectAll('text').data(ticks).join('text').attr('x', L - 8).attr('y', (v) => y(v) + 4).attr('text-anchor', 'end').text(pctAxis);
+    const xl = svg.append('g').selectAll('text').data(rows).join('text').attr('x', (r) => x(r.label)).attr('y', H - 8).attr('text-anchor', 'middle').text((r) => r.label);
+    if (W < 560) xl.filter((r, i) => i % 2 === 1).remove();
+    const split = rows.findIndex((r) => r.label === '1 day');
+    if (split > 0) {
+      const xs = (x(rows[split - 1].label) + x(rows[split].label)) / 2;
+      svg.append('line').attr('x1', xs).attr('x2', xs).attr('y1', T).attr('y2', H - B).style('stroke', 'var(--cds-chart-grid)').style('stroke-dasharray', '3 3');
+      svg.append('text').attr('x', xs - 6).attr('y', T + 10).attr('text-anchor', 'end').text('bid');
+      svg.append('text').attr('x', xs + 6).attr('y', T + 10).text('daily VWAP');
+    }
+    const band = rows.filter((r) => r.lo != null);
+    svg.append('path').datum(band).attr('d', d3.area().x((r) => x(r.label)).y0((r) => y(r.lo)).y1((r) => y(r.hi)))
+      .style('fill', C0()).style('opacity', 0.18);
+    svg.append('path').datum(rows).attr('d', d3.line().x((r) => x(r.label)).y((r) => y(r.median)))
+      .style('fill', 'none').style('stroke', 'var(--cds-chart-muted)').style('stroke-width', 2).style('stroke-dasharray', '5 4');
+    svg.append('path').datum(rows).attr('d', d3.line().x((r) => x(r.label)).y((r) => y(r.mean)))
+      .style('fill', 'none').style('stroke', C0()).style('stroke-width', 2);
+    svg.append('g').selectAll('circle').data(rows).join('circle').attr('cx', (r) => x(r.label)).attr('cy', (r) => y(r.mean)).attr('r', 3.5)
+      .style('fill', C0()).style('stroke', 'var(--color-bg)').style('stroke-width', 2);
+    const tip = tipOf(el);
+    const step = x.step();
+    svg.append('g').selectAll('rect').data(rows).join('rect').attr('x', (r) => x(r.label) - step / 2).attr('width', step)
+      .attr('y', T).attr('height', H - T - B).style('fill', 'transparent')
+      .on('pointerenter pointermove', (ev, r) => {
+        const [px, py] = d3.pointer(ev, el);
+        placeTip(el, tip, px, py, [r.label + ` · ${r.n} trades`, 'average ' + SG.pct(r.mean), '95% ' + SG.pct(r.lo) + ' to ' + SG.pct(r.hi), 'median ' + SG.pct(r.median)]);
+      })
+      .on('pointerleave', () => tip.style('display', 'none'));
+  });
+
+  dash.draw('stock-chart', (el) => {
+    const d = dash.data('stockh');
+    if (d.status !== 'ok') return failed(el, d, 'stock chart');
+    const rows = d.data.filter((r) => r.mean != null);
+    d3.select(el).selectAll('svg,p').remove();
+    const W = Math.max(300, el.clientWidth), H = 260;
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('role', 'img')
+      .attr('aria-label', "The underlying's signed move after the print, raw and minus SPY, from 15 minutes to 10 days");
+    const f2 = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v * 100).toFixed(1) + '%';
+    const vals = rows.flatMap((r) => [r.lo, r.hi, r.excess]).filter((v) => v != null).concat([0]);
+    const y = d3.scaleLinear().domain(d3.extent(vals)).nice();
+    const ticks = y.ticks(6);
+    const L = margin(svg, ticks.map(f2)), R = 12, T = 10, B = 28;
+    y.range([H - B, T]);
+    const x = d3.scalePoint().domain(rows.map((r) => r.label)).range([L, W - R]).padding(0.3);
+    svg.append('g').attr('class', 'grid').selectAll('line').data(ticks).join('line').attr('x1', L).attr('x2', W - R).attr('y1', y).attr('y2', y);
+    svg.append('line').attr('x1', L).attr('x2', W - R).attr('y1', y(0)).attr('y2', y(0)).style('stroke', 'var(--cds-chart-reference)');
+    svg.append('g').selectAll('text').data(ticks).join('text').attr('x', L - 8).attr('y', (v) => y(v) + 4).attr('text-anchor', 'end').text(f2);
+    const xl = svg.append('g').selectAll('text').data(rows).join('text').attr('x', (r) => x(r.label)).attr('y', H - 8).attr('text-anchor', 'middle').text((r) => r.label);
+    if (W < 560) xl.filter((r, i) => i % 2 === 1).remove();
+    svg.append('path').datum(rows.filter((r) => r.lo != null)).attr('d', d3.area().x((r) => x(r.label)).y0((r) => y(r.lo)).y1((r) => y(r.hi)))
+      .style('fill', C0()).style('opacity', 0.18);
+    svg.append('path').datum(rows.filter((r) => r.excess != null)).attr('d', d3.line().x((r) => x(r.label)).y((r) => y(r.excess)))
+      .style('fill', 'none').style('stroke', dash.colors[1]).style('stroke-width', 2).style('stroke-dasharray', '5 4');
+    svg.append('path').datum(rows).attr('d', d3.line().x((r) => x(r.label)).y((r) => y(r.mean))).style('fill', 'none').style('stroke', C0()).style('stroke-width', 2);
+    svg.append('g').selectAll('circle').data(rows).join('circle').attr('cx', (r) => x(r.label)).attr('cy', (r) => y(r.mean)).attr('r', 3.5)
+      .style('fill', C0()).style('stroke', 'var(--color-bg)').style('stroke-width', 2);
+    const tip = tipOf(el);
+    const step = x.step();
+    svg.append('g').selectAll('rect').data(rows).join('rect').attr('x', (r) => x(r.label) - step / 2).attr('width', step)
+      .attr('y', T).attr('height', H - T - B).style('fill', 'transparent')
+      .on('pointerenter pointermove', (ev, r) => {
+        const [px, py] = d3.pointer(ev, el);
+        placeTip(el, tip, px, py, [`${r.label} · ${r.n} prints`, `stock ${f2(r.mean)} (t ${r.t == null ? '—' : r.t.toFixed(1)})`,
+          `95% ${f2(r.lo)} to ${f2(r.hi)} · median ${f2(r.median)}`, `minus SPY ${f2(r.excess)} (t ${r.excess_t == null ? '—' : r.excess_t.toFixed(1)})`,
+          `went the option's way ${Math.round(r.right_way * 100)}%`]);
+      })
+      .on('pointerleave', () => tip.style('display', 'none'));
+  });
+
+  dash.draw('ratio-body', (tb) => {
+    const d = dash.data('ratioq');
+    tb.replaceChildren();
+    if (d.status !== 'ok') return;
+    for (const r of d.data) {
+      const tr = tb.insertRow();
+      tr.dataset.key = encodeURIComponent(r.fifth);
+      [r.fifth, r.range, String(r.n), SG.pct(r.live), SG.pct(r.d10), SG.pct(r.d10_med), SG.pct(r.sx10)]
+        .forEach((v, i) => { const td = tb.rows[tb.rows.length - 1].insertCell(); td.textContent = v; if (i < 2) td.className = 'l'; });
+    }
+  });
+
+  dash.draw('ratio-chart', (el) => {
+    const d = dash.data('ratioq');
+    if (d.status !== 'ok') return failed(el, d, 'company-size chart');
+    const rows = d.data;
+    d3.select(el).selectAll('svg,p').remove();
+    const W = Math.max(300, el.clientWidth), H = 220;
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('role', 'img')
+      .attr('aria-label', '10-day option return, average and median, for each fifth of premium per $1M of market cap');
+    const vals = rows.flatMap((r) => [r.d10, r.d10_med]).filter((v) => v != null).concat([0]);
+    const y = d3.scaleLinear().domain(d3.extent(vals)).nice();
+    const ticks = y.ticks(5);
+    const L = margin(svg, ticks.map(pctAxis)), R = 12, T = 10, B = 40;
+    y.range([H - B, T]);
+    const x = d3.scalePoint().domain(rows.map((r) => r.fifth)).range([L, W - R]).padding(0.5);
+    svg.append('g').attr('class', 'grid').selectAll('line').data(ticks).join('line').attr('x1', L).attr('x2', W - R).attr('y1', y).attr('y2', y);
+    svg.append('line').attr('x1', L).attr('x2', W - R).attr('y1', y(0)).attr('y2', y(0)).style('stroke', 'var(--cds-chart-reference)');
+    svg.append('g').selectAll('text').data(ticks).join('text').attr('x', L - 8).attr('y', (v) => y(v) + 4).attr('text-anchor', 'end').text(pctAxis);
+    svg.append('g').selectAll('text').data(rows).join('text').attr('x', (r) => x(r.fifth)).attr('y', H - 22).attr('text-anchor', 'middle').text((r) => 'Fifth ' + r.fifth);
+    svg.append('g').selectAll('text.rg').data(rows).join('text').attr('class', 'rg').attr('x', (r) => x(r.fifth)).attr('y', H - 8).attr('text-anchor', 'middle').text((r) => r.range);
+    const g = svg.append('g').selectAll('g').data(rows).join('g');
+    g.append('line').attr('x1', (r) => x(r.fifth)).attr('x2', (r) => x(r.fifth)).attr('y1', (r) => y(r.d10 ?? 0)).attr('y2', (r) => y(r.d10_med ?? 0))
+      .style('stroke', 'var(--cds-chart-grid)').style('stroke-width', 2);
+    g.filter((r) => r.d10 != null).append('circle').attr('cx', (r) => x(r.fifth)).attr('cy', (r) => y(r.d10)).attr('r', 6).style('fill', C0());
+    g.filter((r) => r.d10_med != null).append('circle').attr('cx', (r) => x(r.fifth)).attr('cy', (r) => y(r.d10_med)).attr('r', 6).style('fill', dash.colors[1]);
+    const tip = tipOf(el);
+    const step = x.step();
+    svg.append('g').selectAll('rect').data(rows).join('rect').attr('x', (r) => x(r.fifth) - step / 2).attr('width', step).attr('y', T).attr('height', H - T - B)
+      .style('fill', 'transparent')
+      .on('pointerenter pointermove', (ev, r) => {
+        const [px, py] = d3.pointer(ev, el);
+        placeTip(el, tip, px, py, [`Fifth ${r.fifth} · ${r.range} per $1M of cap`, `${r.n} trades entered`, `10 days: average ${SG.pct(r.d10)}, median ${SG.pct(r.d10_med)}`,
+          `current exit ${SG.pct(r.live)}`, `stock vs SPY 10 days ${SG.pct(r.sx10)}`]);
+      })
+      .on('pointerleave', () => tip.style('display', 'none'));
+  });
+
+  dash.draw('rules-chart', (el) => {
+    const d = dash.data('rules');
+    if (d.status !== 'ok') return failed(el, d, 'exit-rule chart');
+    const rows = d.data;
+    d3.select(el).selectAll('svg,p').remove();
+    const W = Math.max(300, el.clientWidth), rowH = 46, T = 6, B = 26, H = T + B + rows.length * rowH;
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('role', 'img').attr('aria-label', 'Average per lot under four exit rules with 95% intervals');
+    const vals = rows.flatMap((r) => [r.lo, r.hi]).filter((v) => v != null).concat([0]);
+    const x = d3.scaleLinear().domain(d3.extent(vals)).nice().range([12, W - 70]);
+    svg.append('g').attr('class', 'grid').selectAll('line').data(x.ticks(5)).join('line').attr('x1', x).attr('x2', x).attr('y1', T).attr('y2', H - B);
+    svg.append('line').attr('x1', x(0)).attr('x2', x(0)).attr('y1', T).attr('y2', H - B).style('stroke', 'var(--cds-chart-reference)');
+    svg.append('g').selectAll('text').data(x.ticks(5)).join('text').attr('x', x).attr('y', H - 8).attr('text-anchor', 'middle').text(pctAxis);
+    const g = svg.append('g').selectAll('g').data(rows).join('g').attr('transform', (r, i) => `translate(0,${T + i * rowH})`);
+    g.append('text').attr('x', 12).attr('y', 13).style('fill', 'var(--color-fg)').text((r) => r.label);
+    g.append('line').attr('x1', (r) => x(r.lo)).attr('x2', (r) => x(r.hi)).attr('y1', 28).attr('y2', 28).style('stroke', C0()).style('stroke-width', 2).style('opacity', 0.5);
+    g.append('circle').attr('cx', (r) => x(r.mean)).attr('cy', 28).attr('r', 5).style('fill', (r) => (r.hi < 0 ? 'var(--cds-chart-status-critical)' : C0()));
+    g.append('text').attr('x', W - 4).attr('y', 32).attr('text-anchor', 'end').style('fill', 'var(--color-fg)').text((r) => SG.pct(r.mean));
+    const tip = tipOf(el);
+    g.append('rect').attr('x', 0).attr('width', W).attr('y', 0).attr('height', rowH).style('fill', 'transparent')
+      .on('pointerenter pointermove', (ev, r) => {
+        const [px, py] = d3.pointer(ev, el);
+        placeTip(el, tip, px, py, [r.label, `average ${SG.pct(r.mean)} · t ${r.t == null ? '—' : r.t.toFixed(1)}`, `95% ${SG.pct(r.lo)} to ${SG.pct(r.hi)}`,
+          `win rate ${Math.round(r.win * 100)}%`, `2025 ${SG.pct(r.y2025)} · 2026 ${SG.pct(r.y2026)}`]);
+      })
+      .on('pointerleave', () => tip.style('display', 'none'));
+  });
+
+  dash.draw('equity-chart', (el) => {
+    const d = dash.data('equity');
+    if (d.status !== 'ok') return failed(el, d, 'account chart');
+    const rows = d.data.map((r) => ({ ...r, t: d3.utcParse('%Y-%m-%d')(r.session) }));
+    d3.select(el).selectAll('svg,p').remove();
+    const W = Math.max(300, el.clientWidth), H = 220;
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('role', 'img').attr('aria-label', 'Account value from $100,000 under the current exit at a quarter Kelly');
+    const y = d3.scaleLinear().domain(d3.extent(rows.map((r) => r.equity).concat([100000]))).nice();
+    const ticks = y.ticks(5), fmt = (v) => '$' + d3.format(',.0f')(v / 1000) + 'k';
+    const L = margin(svg, ticks.map(fmt)), R = 56, T = 10, B = 26;
+    y.range([H - B, T]);
+    const x = d3.scaleUtc().domain(d3.extent(rows, (r) => r.t)).range([L, W - R]);
+    svg.append('g').attr('class', 'grid').selectAll('line').data(ticks).join('line').attr('x1', L).attr('x2', W - R).attr('y1', y).attr('y2', y);
+    svg.append('line').attr('x1', L).attr('x2', W - R).attr('y1', y(100000)).attr('y2', y(100000)).style('stroke', 'var(--cds-chart-reference)').style('stroke-dasharray', '3 3');
+    svg.append('g').selectAll('text').data(ticks).join('text').attr('x', L - 8).attr('y', (v) => y(v) + 4).attr('text-anchor', 'end').text(fmt);
+    svg.append('g').selectAll('text').data(x.ticks(W < 500 ? 3 : 6)).join('text').attr('x', x).attr('y', H - 8).attr('text-anchor', 'middle').text(d3.utcFormat('%b %Y'));
+    svg.append('path').datum(rows).attr('d', d3.line().x((r) => x(r.t)).y((r) => y(r.equity))).style('fill', 'none').style('stroke', C0()).style('stroke-width', 2);
+    const last = rows[rows.length - 1];
+    svg.append('circle').attr('cx', x(last.t)).attr('cy', y(last.equity)).attr('r', 4).style('fill', C0());
+    svg.append('text').attr('x', x(last.t) + 6).attr('y', y(last.equity) + 4).style('fill', 'var(--color-fg)').text(fmt(last.equity));
+    const tip = tipOf(el);
+    const bis = d3.bisector((r) => r.t).center;
+    svg.append('rect').attr('x', L).attr('width', W - L - R).attr('y', T).attr('height', H - T - B).style('fill', 'transparent')
+      .on('pointerenter pointermove', (ev) => {
+        const [px, py] = d3.pointer(ev, el);
+        const r = rows[bis(rows, x.invert(d3.pointer(ev)[0]))];
+        placeTip(el, tip, px, py, [d3.utcFormat('%b %-d, %Y')(r.t), SG.usd(r.equity)]);
+      })
+      .on('pointerleave', () => tip.style('display', 'none'));
+  });
+
+  dash.draw('hist-chart', (el) => {
+    const d = dash.data('hist10');
+    if (d.status !== 'ok') return failed(el, d, '10-day chart');
+    const rows = d.data;
+    d3.select(el).selectAll('svg,p').remove();
+    const W = Math.max(300, el.clientWidth), H = 220, L = 34, R = 8, T = 16, B = 26;
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('role', 'img').attr('aria-label', 'Count of trades by 10-day return, 25-point bins');
+    const x = d3.scaleBand().domain(rows.map((r, i) => i)).range([L, W - R]).padding(0.12);
+    const y = d3.scaleLinear().domain([0, d3.max(rows, (r) => r.n) || 1]).nice().range([H - B, T]);
+    svg.append('g').attr('class', 'grid').selectAll('line').data(y.ticks(4)).join('line').attr('x1', L).attr('x2', W - R).attr('y1', y).attr('y2', y);
+    svg.append('g').selectAll('text').data(y.ticks(4)).join('text').attr('x', L - 6).attr('y', (v) => y(v) + 4).attr('text-anchor', 'end').text((v) => v);
+    const lab = (r) => (r.hi == null ? pctAxis(r.lo) + '+' : pctAxis(r.lo));
+    const every = W < 520 ? 4 : 2;
+    svg.append('g').selectAll('text').data(rows).join('text').attr('x', (r, i) => x(i)).attr('y', H - 8)
+      .text((r, i) => (i % every === 0 ? lab(r) : ''));
+    svg.append('g').selectAll('rect').data(rows).join('rect').attr('x', (r, i) => x(i)).attr('width', x.bandwidth())
+      .attr('y', (r) => y(r.n)).attr('height', (r) => y(0) - y(r.n)).attr('rx', 2)
+      .style('fill', (r) => (r.lo >= 0 ? C0() : 'var(--cds-chart-muted)'));
+    svg.append('g').selectAll('text.c').data(rows).join('text').attr('class', 'c').attr('x', (r, i) => x(i) + x.bandwidth() / 2).attr('y', (r) => y(r.n) - 4)
+      .attr('text-anchor', 'middle').text((r) => (r.n ? r.n : ''));
+    const tip = tipOf(el);
+    svg.append('g').selectAll('rect.h').data(rows).join('rect').attr('class', 'h').attr('x', (r, i) => x(i)).attr('width', x.bandwidth()).attr('y', T).attr('height', H - T - B)
+      .style('fill', 'transparent')
+      .on('pointerenter pointermove', (ev, r) => {
+        const [px, py] = d3.pointer(ev, el);
+        placeTip(el, tip, px, py, [(r.hi == null ? `${pctAxis(r.lo)} or more` : `${pctAxis(r.lo)} to ${pctAxis(r.hi)}`), `${r.n} trades`]);
+      })
+      .on('pointerleave', () => tip.style('display', 'none'));
+  });
+
+  dash.draw('cuts-body', (tb) => {
+    const d = dash.data('cuts');
+    tb.replaceChildren();
+    if (d.status !== 'ok') return;
+    for (const r of d.data) {
+      const tr = tb.insertRow();
+      tr.dataset.key = encodeURIComponent(r.key);
+      const cells = [r.cut, r.group, String(r.n), SG.pct(r.live), r.live_t == null ? '—' : r.live_t.toFixed(1), SG.pct(r.close), SG.pct(r.d5), SG.pct(r.d10)];
+      cells.forEach((v, i) => { const td = tr.insertCell(); td.textContent = v; if (i < 2) td.className = 'l'; });
+    }
+  });
+
+  dash.draw('trades-body', (tb) => {
+    const d = dash.data('trades');
+    tb.replaceChildren();
+    if (d.status !== 'ok') return;
+    const rows = SG.shown(d.data);
+    SG.picked(d.data);
+    for (const r of rows) {
+      const tr = tb.insertRow();
+      tr.className = 'pick';
+      tr.dataset.key = encodeURIComponent(r.id);
+      tr.tabIndex = 0;
+      tr.setAttribute('aria-selected', String(r.id === SG.pick.id));
+      const cells = [r.session, r.contract, '$' + (r.premium / 1e6).toFixed(2) + 'M', r.print_time, r.fill.toFixed(2), SG.pct(r.r_live), r.how_live === 'eod' ? '15:50' : r.how_live,
+        SG.pct(r.r_close), SG.pct(r.d1), SG.pct(r.d5), SG.pct(r.d10)];
+      cells.forEach((v, i) => { const td = tr.insertCell(); td.textContent = v; if (i < 2 || i === 6) td.className = 'l'; });
+      const choose = () => {
+        SG.pick.id = r.id;
+        for (const o of tb.rows) o.setAttribute('aria-selected', String(o === tr));
+        dash.draw('path-chart');
+      };
+      tr.addEventListener('click', choose);
+      tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); } });
+    }
+  });
+
+  dash.draw('path-chart', (el) => {
+    const d = dash.data('trades');
+    if (d.status !== 'ok') return failed(el, d, 'trade chart');
+    d3.select(el).selectAll('svg,p,div.tip').remove();
+    const id = SG.picked(d.data);
+    const r = d.data.find((x) => x.id === id);
+    if (!r || !r.path) { d3.select(el).append('p').attr('class', 'muted').text('Pick a trade in the table.'); return; }
+    const pts = r.path.split(';').map((s) => s.split(',').map(Number));
+    const W = Math.max(300, el.clientWidth), H = 200;
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('role', 'img').attr('aria-label', `Bid against the fill through the day for ${r.contract}`);
+    const tgt = r.sigma_1h ? 0.2 * r.sigma_1h * Math.sqrt(3) : null;
+    const y = d3.scaleLinear().domain(d3.extent(pts.map((p) => p[1]).concat([0, tgt || 0]))).nice();
+    const ticks = y.ticks(5);
+    const L = margin(svg, ticks.map(pctAxis)), R = 12, T = 22, B = 24;
+    y.range([H - B, T]);
+    const x = d3.scaleLinear().domain([0, Math.max(30, d3.max(pts, (p) => p[0]))]).range([L, W - R]);
+    svg.append('text').attr('x', L).attr('y', 12).style('fill', 'var(--color-fg)').text(`${r.contract} · ${r.session} ${r.print_time} · fill ${r.fill.toFixed(2)} · current exit ${SG.pct(r.r_live)} (${r.how_live === 'eod' ? '15:50' : r.how_live}, ${Math.round(r.min_live)} min)`);
+    svg.append('g').attr('class', 'grid').selectAll('line').data(ticks).join('line').attr('x1', L).attr('x2', W - R).attr('y1', y).attr('y2', y);
+    svg.append('g').selectAll('text').data(ticks).join('text').attr('x', L - 8).attr('y', (v) => y(v) + 4).attr('text-anchor', 'end').text(pctAxis);
+    svg.append('g').selectAll('text.xt').data(x.ticks(6)).join('text').attr('class', 'xt').attr('x', x).attr('y', H - 6).attr('text-anchor', 'middle').text((m) => (m >= 60 ? (m / 60).toFixed(m % 60 ? 1 : 0) + ' h' : m + ' m'));
+    svg.append('line').attr('x1', L).attr('x2', W - R).attr('y1', y(0)).attr('y2', y(0)).style('stroke', 'var(--cds-chart-reference)');
+    if (tgt != null) {
+      svg.append('line').attr('x1', L).attr('x2', W - R).attr('y1', y(tgt)).attr('y2', y(tgt)).style('stroke', 'var(--color-ok)').style('stroke-dasharray', '5 4');
+      svg.append('text').attr('x', W - R).attr('y', y(tgt) - 4).attr('text-anchor', 'end').text('target ' + SG.pct(tgt));
+    }
+    svg.append('path').datum(pts).attr('d', d3.line().x((p) => x(p[0])).y((p) => y(p[1]))).style('fill', 'none').style('stroke', C0()).style('stroke-width', 1.5);
+    if (r.min_live != null) svg.append('circle').attr('cx', x(r.min_live)).attr('cy', y(r.r_live)).attr('r', 4.5)
+      .style('fill', r.r_live > 0 ? 'var(--color-ok)' : 'var(--color-bad)').style('stroke', 'var(--color-bg)').style('stroke-width', 2);
+    const tip = tipOf(el);
+    const bis = d3.bisector((p) => p[0]).center;
+    svg.append('rect').attr('x', L).attr('width', W - L - R).attr('y', T).attr('height', H - T - B).style('fill', 'transparent')
+      .on('pointerenter pointermove', (ev) => {
+        const [px, py] = d3.pointer(ev, el);
+        const p = pts[bis(pts, x.invert(d3.pointer(ev)[0]))];
+        placeTip(el, tip, px, py, [`${Math.round(p[0])} min after the fill`, 'bid vs fill ' + SG.pct(p[1])]);
+      })
+      .on('pointerleave', () => tip.style('display', 'none'));
+  });
+})();
+</script>

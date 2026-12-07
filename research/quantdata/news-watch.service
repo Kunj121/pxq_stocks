@@ -1,0 +1,38 @@
+[Unit]
+# Scores the Benzinga wire (via Quant Data) for a fixed watchlist and appends
+# every headline's sentiment and impact to data/news_watch/scores/. Posts
+# nothing. Source: pxq_stocks/research/quantdata/news_watch.py + news_score.py
+Description=Watchlist news scores (Quant Data news wire), no Slack
+Documentation=file:/opt/sweep-alerts/research/quantdata/news_watch.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/sweep-alerts
+
+# QUANTDATA_API_KEY comes from the alerter's env. No Slack: add --post to
+# ExecStart (and NEWS_CHANNEL) only if headlines should go to a channel again.
+EnvironmentFile=/opt/sweep-alerts/.env
+Environment=PYTHONUNBUFFERED=1
+
+ExecStart=/opt/sweep-alerts/.venv/bin/python -u \
+    /opt/sweep-alerts/research/quantdata/news_watch.py run \
+    --tickers NVDA NBIS NTSK CBRS NET AVGO PANW \
+    --interval 60 \
+    --night-interval 300
+
+Restart=always
+RestartSec=30
+
+# pyarrow for the monthly parquet: ~80 MB. Well under the alerter's 384M so a
+# leak here dies long before it pressures the trading bots on this box.
+MemoryMax=192M
+Nice=10
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=news-watch
+
+[Install]
+WantedBy=multi-user.target

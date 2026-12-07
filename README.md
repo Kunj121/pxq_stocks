@@ -130,7 +130,7 @@ them up automatically.
 | Traditional IRA | `ira_traditional` |
 | Margin / Individual | `individual` |
 
-Accounts are masked to the last 4 digits in conversation (`••••2690`) but passed to tools
+Accounts are masked to the last 4 digits in conversation (`••••1234`) but passed to tools
 in full.
 
 ---
@@ -170,7 +170,7 @@ cd execution
 
 python guardrails.py --symbol AAPL --side buy --qty 2 --price 227.50
 python journal.py add --symbol AAPL --side buy --qty 2 --price 227.50 \
-    --order-id <id> --account-last4 2690
+    --order-id <id> --account-last4 1234
 python journal.py today
 ```
 
@@ -214,7 +214,22 @@ The division of labour: **MCP servers for live research and order flow**,
 
 ---
 
-## Paper replications — `research/`
+## Research — `research/`
+
+**Start here: [`research/WHAT_TO_TRADE.md`](research/WHAT_TO_TRADE.md)** — what the whole body of
+research concluded, every number sourced to the file that produced it. One effect survived (the
+volatility risk premium: realised ran at 93% of the implied paid on the sweep contracts, and below
+VIX on 85% of index sessions), three ways to express it ranked by evidence, and a list of closed
+hypotheses that should not be re-opened. The per-lane roadmap is
+[`research/sweep_events/ROADMAP.md`](research/sweep_events/ROADMAP.md).
+
+**The desk: [`research/desk/`](research/desk/README.md)** — the four systems on one page, shaped
+around that conclusion: the prints that cleared the deployed sweep screen as a timing signal, each
+swept contract's IV against trailing realised, the session volume profile for the levels, and
+earnings, guidance and the EMA26/SMA100 cross as the vetoes. Every panel carries the document that
+measured what it shows. `python research/desk/build.py` rebuilds it; the page is a published artifact.
+
+### Paper replications
 
 Replications of published strategies, one directory per paper. Each carries the spec
 extracted from the PDF, the universe frozen to CSV, the engine, unit tests, and a
