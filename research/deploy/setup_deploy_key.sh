@@ -7,6 +7,7 @@
 set -euo pipefail
 REPO=Kunj121/pxq_stocks
 K=$(mktemp -d)/deploykey
+trap 'rm -f "$K" "$K.pub"' EXIT                 # the local copy goes whatever happens
 ssh-keygen -q -t ed25519 -N "" -C "github-actions-deploy pxq_stocks" -f "$K"
 PUB=$(cat "$K.pub")
 HOSTIP=$(ssh -G pxq-droplet | awk '/^hostname /{print $2}')
@@ -19,6 +20,6 @@ ssh-keyscan -t ed25519 "$HOSTIP" 2>/dev/null | gh secret set DROPLET_KNOWN_HOSTS
 echo "--- the new key, asked for 'status' (should answer):"
 ssh -i "$K" -o IdentitiesOnly=yes "root@$HOSTIP" status | grep -v '^==='
 echo "--- the new key, asked for a shell command (should be refused):"
-ssh -i "$K" -o IdentitiesOnly=yes "root@$HOSTIP" 'cat /etc/passwd' | grep -v '^===' | head -1
+ssh -i "$K" -o IdentitiesOnly=yes "root@$HOSTIP" 'cat /etc/passwd' | grep -v '^===' | head -1 || true   # refused = exit 2, expected
 rm -f "$K" "$K.pub"
 echo "--- done; secrets now on $REPO:"; gh secret list --repo "$REPO"
