@@ -27,6 +27,8 @@ Entry gates, in order; the first that fails is logged as the skip reason:
                 cold start never buys the morning's backlog.
     time        AUTO not after AUTO_LAST_ENTRY (it must close today); ISO not
                 after ISO_LAST_ENTRY.
+    put dte     AUTO puts only up to AUTO_PUT_DTE_MAX (7) days to expiry; AUTO calls
+                run to the alerter's 14 (2026-12-06).
     capacity    MAX_OPEN_LOTS open lots, MAX_NEW_PER_SESSION a day, one lot
                 per contract symbol.
     contract    exists on Alpaca and is tradable, with an ask.
@@ -337,6 +339,8 @@ EXPIRY_EXIT_TIME = "15:30"
 # -- AUTO rules --------------------------------------------------------------
 BIG_BP = 25.0                 # premium / 20-day avg daily $ volume, in bp: "this large"
 BIG_DTE = 14                  # and more than two weeks to expiry: hold under the ISO rules
+AUTO_PUT_DTE_MAX = 7          # AUTO puts further out are skipped ("keep auto puts 0-7 days, u can drop anything further for puts",
+                              # 2026-12-06): 8-14 dte puts lost under every exit replayed (-1.8 to -2.5 %/lot, t -2.4 as run)
 LONG_DTE = 7                  # an AUTO lot further out than this runs the sigma rules on a longer unit (2026-11-25)
 LONG_WINDOW_H = 3.0           # that unit, in hours: window before the band, and target/band x sqrt(hours)
 AUTO_TARGET = 0.03            # fallback only, when no sigma can be computed
@@ -1260,6 +1264,8 @@ class Trader:
                and dte is not None and dte > self.big_dte)
         if big:
             route = "ISO"
+        if route == "AUTO" and r["contractType"] == "PUT" and dte is not None and dte > AUTO_PUT_DTE_MAX:
+            return self.skip(r, f"AUTO put {dte:.1f} dte, over {AUTO_PUT_DTE_MAX} (AUTO puts trade 0-{AUTO_PUT_DTE_MAX} dte only)")
         window_h = (self.long_window if (route == "AUTO" and dte is not None and dte > self.long_dte)
                     else 1.0)
         last = ISO_LAST_ENTRY if route == "ISO" else AUTO_LAST_ENTRY
@@ -2355,7 +2361,8 @@ def run(interval: int = 15, once: bool = False, dry_run: bool = False, slack: bo
           f"{spread_max*100:g}% of mid until it narrows ({STALE_SECONDS//60} min) · rest at the mid for {ENTRY_TIMEOUT//60} min from "
           f"{mid_min*100:g}% spread, cross the ask under it")
     print(f"big print: >= {big_bp:g} bp of daily $ volume and > {big_dte:g} dte → ISO rules")
-    print(f"AUTO over {long_dte:g} dte: {long_window:g}h window, target and band × √{long_window:g}")
+    print(f"AUTO over {long_dte:g} dte: {long_window:g}h window, target and band × √{long_window:g} (calls only: "
+          f"AUTO puts over {AUTO_PUT_DTE_MAX} dte are skipped)")
     print(f"AUTO target: {z:g} x σ1h of the option, {SHORT_CALL_Z:g} x on calls under {SHORT_CALL_DTE:g} dte "
           f"(band stays {z:g}; {SHADOW_Z:g}σ and {SHADOW_KELLY:g}x Kelly logged beside) · fixed {AUTO_TARGET*100:g}% when no σ · "
           f"after 1h sell below -{z:g} x σ1h x √(hours to {AUTO_EOD}), wait inside it")

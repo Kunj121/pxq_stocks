@@ -11,7 +11,7 @@ when a constant or a unit flag changes.
 | Strategy | Status | Entries | Exits | A human needs to… |
 |---|---|---|---|---|
 | Sweep alerter → `#pxq-options-signals` | live | — | — | nothing; it posts on its own. Tags Hemil + Mukesh on ISO only |
-| **AUTO** (day trade, 0–14 dte) | live | **automated** | **automated** | **leave it alone.** A hand exit on an AUTO lot is a mistake to flag |
+| **AUTO** (day trade: calls 0–14 dte, puts 0–7 dte) | live | **automated** | **automated** | **leave it alone.** A hand exit on an AUTO lot is a mistake to flag |
 | **ISO** (swing, 0–60 dte) | live | **automated** | bot ladder runs, but **exits are manual** while the ISO exit is unsettled | **monitor every ISO lot** and exit by hand (Exit button, or Alpaca) |
 | SPY hedge on the ISO book | live (`--hedge`) | automated at 15:52 | automated | glance at the 15:52 exposure post |
 | 0.2σ / 2x-Kelly shadow on 0–1 dte AUTO calls | logging only | — | — | review `paper_trader.py shadow` weekly; nothing trades on it |
@@ -49,7 +49,8 @@ In order; the first that fails is logged as the skip reason.
    beyond +3 % the print is **parked** and re-checked every poll (dropped after 20 min).
    A mid *below* the print is always a full stake
 7. AUTO only, **spread** > 4 % of mid: parked until it narrows (dropped after 20 min)
-8. options buying power covers the size
+8. AUTO **puts** more than **7 days** to expiry are skipped (AUTO calls run to 14)
+9. options buying power covers the size
 
 **Routing:** anything with "ISO" in its trade type → ISO rules; everything else → AUTO rules.
 (A "big and long-dated" AUTO print — ≥ 25 bp of the name's daily $ volume and > 14 dte — would
@@ -145,3 +146,4 @@ empty. AUTO lots are flat by then and not in it.
 | 2026-12-05 | screen to 0–14 dte, ISO 0–60; Mukesh tagged on ISO; AUTO calls back to ¼ Kelly |
 | 2026-12-06 | 0.3σ and 2x-Kelly shadow on 0–1 dte AUTO calls (log only) |
 | 2026-12-06 (later) | 0–1 dte AUTO calls trade the 0.3σ target at ¼ Kelly; 0.2σ moves to the shadow |
+| 2026-12-06 (later) | AUTO puts only 0–7 dte; 8–14 dte puts lost under every exit replayed |

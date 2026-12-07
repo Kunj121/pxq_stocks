@@ -300,7 +300,7 @@ def fresh(tmp_path, api):
 def test_auto_put_is_quarter_kelly_resting_at_the_mid(tmp_path):
     api = FakeAlpaca(bid=3.85, ask=3.95)                      # 2.6 % spread
     t, state = fresh(tmp_path, api)
-    t.consider(signal(contractType="PUT", direction="BEAR"), NOW, SESSION)
+    t.consider(signal(contractType="PUT", direction="BEAR", dte=5.0), NOW, SESSION)
     o = api.last()
     assert o["qty"] == "5" and o["limit_price"] == 3.90       # 0.25 x 0.0865 x $93,448 = $2,021 / $390
     lot = state.lots[SID]
@@ -394,7 +394,7 @@ def test_auto_calls_and_puts_both_quarter_kelly(tmp_path):
     api = FakeAlpaca(bid=3.92, ask=3.95)
     state = T.State(tmp_path / "s2.json", tmp_path / "e2.jsonl")
     T.Trader(api, state, alert_dir=tmp_path).consider(
-        signal(contractType="PUT", direction="BEAR"), NOW, SESSION)
+        signal(contractType="PUT", direction="BEAR", dte=5.0), NOW, SESSION)
     assert api.last()["qty"] == "5"                           # put: 0.25 x Kelly = $2,021 / $395
 
 
@@ -1240,7 +1240,7 @@ def test_a_put_into_an_up_day_is_against_the_tape(tmp_path):
     api = FakeAlpaca(bid=3.85, ask=3.95)
     api.daily_closes = closes_1112
     t, state = fresh(tmp_path, api)
-    t.consider(signal(contractType="PUT", direction="BEAR"), NOW, SESSION)
+    t.consider(signal(contractType="PUT", direction="BEAR", dte=5.0), NOW, SESSION)
     lot = state.lots[SID]
     assert lot["tape"] == pytest.approx(0.02025, abs=1e-4)
     assert lot["tape_signed"] == pytest.approx(-0.02025, abs=1e-4)
@@ -1893,3 +1893,28 @@ def test_depth_report(trader, tmp_path, capsys):
     cells = row.split()
     assert cells[3] == "crossing" and cells[4] == "9" and cells[5] == "20" and cells[6] == "yes"
     assert cells[8:12] == ["4.45", "+112", "+225", "+337"]           # mid 4.45 → 4.50 / 4.55 / 4.60
+
+
+# -- AUTO puts only out to 7 dte --------------------------------------------------
+
+def test_auto_put_past_seven_days_is_skipped(trader):
+    t, api, state = trader
+    t.consider(signal(contractType="PUT", direction="BEAR", dte=11.0), NOW, SESSION)
+    assert SID not in state.lots and not api.orders
+    assert "AUTO put 11.0 dte, over 7" in last_skip(state)
+
+
+def test_auto_put_at_seven_days_and_calls_past_it_still_trade(trader):
+    t, api, state = trader
+    t.consider(signal(contractType="PUT", direction="BEAR", dte=7.0), NOW, SESSION)
+    assert state.lots[SID]["right"] == "PUT"
+    t2, api2, state2 = T.Trader(FakeAlpaca(), T.State(Path(state.path).with_name("s3.json"), Path(state.path).with_name("e3.jsonl")),
+                                alert_dir=state.path.parent, kelly_frac=0.5, long_dte=99), None, None
+    t2.consider(signal(dte=11.0), NOW, SESSION)
+    assert t2.state.lots[SID]["right"] == "CALL"
+
+
+def test_iso_put_past_seven_days_is_not_touched(trader):
+    t, api, state = trader
+    t.consider(signal(contractType="PUT", direction="BEAR", dte=40.0, tradeType="ISO"), NOW, SESSION)
+    assert state.lots[SID]["route"] == "ISO"
