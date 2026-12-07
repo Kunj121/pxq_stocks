@@ -1100,7 +1100,7 @@ class Trader:
         for lot in sorted(opens, key=lambda l: l.get("opened_at") or ""):
             since = (lot.get("opened_at") or "")[:16].replace("T", " ")
             self.say_lot(lot, f"📋 paper · open · {mark_text(lot, self.mark(lot, positions))} · "
-                              f"{lot['route']} · in since {since}")
+                              f"*{lot['route']}* · in since {since}")
         return len(opens)
 
     def handle_clicks(self, now: datetime, session: str, market_open: bool = True) -> int:
@@ -1681,7 +1681,7 @@ class Trader:
                     gap_note += (f" · spread {lot['spread_entry']*100:.1f}%, "
                                  + ("rested at the mid" if lot.get("entry_style") == "mid" else "crossed"))
             self.say_lot(lot, f"📄 paper · {verb} {filled} {name_of(lot)} @ {price:.2f} "
-                              f"(${filled*price*100:,.0f}) · {lot['route']} · signal "
+                              f"(${filled*price*100:,.0f}) · *{lot['route']}* · signal "
                               f"{lot['signal_side']} ${lot['signal_premium']/1e6:.1f}M at "
                               f"{lot['signal_ts'][11:16]}{gap_note}{gap_note_t}"
                               f"{self._tape_note(lot) if bo['leg'] == 'in' else ''}{self._exec_note(lot, rec)}")
@@ -2551,7 +2551,7 @@ def book_report(state_path: Path = STATE_FILE, post: bool = False, api: Alpaca |
     if post:
         for l in opens:
             since = (l.get("opened_at") or "")[:16].replace("T", " ")
-            t.say_lot(l, f"📋 paper · open · {mark_text(l, t.mark(l, positions))} · {l['route']} · "
+            t.say_lot(l, f"📋 paper · open · {mark_text(l, t.mark(l, positions))} · *{l['route']}* · "
                          f"in since {since}")
         print(f"posted {len(opens)} lot(s)" + (" with buttons" if t.buttons else
               " without buttons (no SLACK_APP_TOKEN)"))

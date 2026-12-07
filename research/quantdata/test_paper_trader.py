@@ -1669,7 +1669,7 @@ def test_board_posts_lots_that_predate_the_buttons_once(trader):
     api.mark(lot["symbol"], 3.47)
     t.listener, t.buttons = FakeListener(), True
     assert t.post_board() == 1
-    assert t.said[-1].startswith("📋 paper · open · AVGO 365C 11-23: 9 held at 4.50, bid 3.47 → -927 (-22.9%) · AUTO · in since 2026-11-13 11:10")
+    assert t.said[-1].startswith("📋 paper · open · AVGO 365C 11-23: 9 held at 4.50, bid 3.47 → -927 (-22.9%) · *AUTO* · in since 2026-11-13 11:10")
     assert t.poster.blocks[-1][1]["type"] == "actions" and len(lot["slack"]) == 1
     assert t.post_board() == 0                                        # not again
 
