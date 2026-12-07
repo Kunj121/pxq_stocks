@@ -1,0 +1,8 @@
+[Unit]
+Description=Options stack health check (disk, alerter, paper trader) to the signals channel
+
+[Service]
+Type=oneshot
+ExecStart=/opt/sweep-alerts/research/quantdata/sweep_watchdog.sh
+StandardOutput=append:/var/log/sweep_watchdog.log
+StandardError=append:/var/log/sweep_watchdog.log

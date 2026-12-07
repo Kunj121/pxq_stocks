@@ -8,6 +8,8 @@ before relying on it.
 
 ## Index
 
+- 2026-12-07: `sweep-watchdog.timer` on the droplet (research/quantdata/sweep_watchdog.sh) posts disk < 3 GB and alerter/trader down or crash-looping to #pxq-options-signals, hourly, silent while healthy. The older `disk_watchdog.timer` posts to the sports bot's webhook.
+
 - [Alpaca MCP setup](alpaca-mcp-setup.md) — venv path, env file, paper-trading mode for the `alpaca` MCP server
 - [Option expiration default](option-expiration-default.md) — third-Friday monthly, next weekly only above $3k premium
 - [Flow feed is Quant Data](flow-feed-is-quantdata.md) — external sweep source; ISO = real sweep, COB/SPRD/TIED = multi-leg

@@ -128,8 +128,9 @@ empty. AUTO lots are flat by then and not in it.
 - **15:52 post:** exposure and hedge went through
 - **Parked / skipped prints:** a run of "buying power" skips means the ISO book or hedge is
   starving AUTO (happened 2026-11-20)
-- **Service health:** `systemctl is-active sweep-alerts sweep-paper` on the droplet; a full
-  disk crashes the trader and loses state (2026-11-23)
+- **Service health:** `sweep-watchdog.timer` checks hourly and posts to this channel if the
+  disk runs low (< 3 GB) or `sweep-alerts` / `sweep-paper` stops or crash-loops; silent while
+  healthy. By hand: `systemctl is-active sweep-alerts sweep-paper` on the droplet
 - **Weekly:** `paper_trader.py shadow` and `tape`
 
 ## 9. Changelog of the rules

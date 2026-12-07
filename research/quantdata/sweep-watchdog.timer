@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly options stack health check
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=sweep-watchdog.service
+
+[Install]
+WantedBy=timers.target
