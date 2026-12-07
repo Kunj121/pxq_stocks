@@ -1,5 +1,6 @@
 # Deploy button for the options stack on the droplet. Run it by hand: GitHub (web or mobile app) -> Actions ->
-# "Deploy to droplet" -> Run workflow, pick the branch whose latest commit you want, then the part and the action.
+# "Deploy to droplet" -> Run workflow, then the part and the action. Leave "Use workflow from" as main: the code
+# deployed is the latest commit of "Branch to deploy" (research/paper-replications unless you change it).
 # The SSH key can only run /opt/deploy/deploy.sh on the droplet (research/deploy/droplet_deploy.sh), which tests the
 # commit, backs up, swaps the files in and restarts, and rolls back on its own if the service does not come up.
 # Secrets (Settings -> Secrets and variables -> Actions): DROPLET_SSH_KEY, DROPLET_HOST, DROPLET_KNOWN_HOSTS.
@@ -13,8 +14,12 @@ on:
         type: choice
         options: [trader, alerter, watchdog]
         default: trader
+      branch:
+        description: "Branch to deploy (its latest commit)"
+        type: string
+        default: research/paper-replications
       action:
-        description: "deploy = this branch's latest commit; rollback = restore the last backup; status = just report"
+        description: "deploy = that branch's latest commit; rollback = restore the last backup; status = just report"
         type: choice
         options: [deploy, rollback, status]
         default: deploy
@@ -38,17 +43,21 @@ jobs:
           KNOWN: ${{ secrets.DROPLET_KNOWN_HOSTS }}
           TARGET: ${{ inputs.target }}
           ACTION: ${{ inputs.action }}
+          BRANCH: ${{ inputs.branch }}
         run: |
           set -euo pipefail
           install -m 700 -d ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+          [[ "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "bad branch name"; exit 2; }
+          SHA=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/heads/$BRANCH" | cut -f1)
+          if [ "$ACTION" = deploy ] && [ -z "$SHA" ]; then echo "no branch named $BRANCH"; exit 2; fi
           case "$ACTION" in
-            deploy)   REQ="deploy $TARGET $GITHUB_SHA" ;;
+            deploy)   REQ="deploy $TARGET $SHA" ;;
             rollback) REQ="rollback $TARGET" ;;
             status)   REQ="status" ;;
           esac
-          echo "Request: $REQ  (branch ${GITHUB_REF_NAME})"
+          echo "Request: $REQ  (branch $BRANCH)"
           ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes "root@$HOST" "$REQ"
       - name: Remove the key
         if: always()
