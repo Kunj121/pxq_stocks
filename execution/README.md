@@ -250,6 +250,38 @@ watching. The difference is deliberate: `notify()` swallows every failure, so a
 Slack outage cannot take down the job it is reporting on, while `Slack()` raises
 so an interactive mistake is not silent.
 
+### Buttons — `slack_actions.py`
+
+A message can carry Block Kit `blocks`, and an `actions` block of buttons is
+how the paper trader (`research/quantdata/paper_trader.py`) offers **Exit
+position** and **P&L** under every lot it buys. Posting a button is just
+`post(text, blocks=…)`; *receiving* the press needs somewhere for Slack to
+deliver it, and the droplet has no public URL. Socket Mode is the answer: the
+app opens an outbound websocket and presses arrive over it.
+
+```bash
+python execution/slack_actions.py --check     # the app-level token opens a connection
+python execution/slack_actions.py --test      # post a Ping button, answer the first press
+```
+
+Setup, once, in the app's settings (api.slack.com/apps -> the app):
+
+1. **Socket Mode** -> enable. Generate an app-level token with
+   `connections:write`; it starts `xapp-` and goes in `.env` as
+   `SLACK_APP_TOKEN`. It is not the bot token and needs no reinstall.
+2. **Interactivity & Shortcuts** -> on. With Socket Mode on, no Request URL
+   is asked for.
+
+`ActionListener` runs the websocket on its own thread and only acknowledges
+and queues each press (Slack wants the ack within 3 s); the caller drains the
+queue when it is ready and answers for real. Two verbs in `slack.py` serve
+the answer: `Slack.update()` edits a message the bot posted (chat.update; bot
+token only), and the module-level `respond()` answers through the press's
+`response_url`, which needs no token and can replace the pressed message in
+place. `slack_actions.py` is the one place `slack_sdk` is used, imported
+lazily inside `start()`: a websocket client is not worth writing by hand, and
+nothing else here needs it.
+
 ### Failure behavior
 
 Slack answers a *rejected* call with HTTP 200 and `{"ok": false}`, so success is

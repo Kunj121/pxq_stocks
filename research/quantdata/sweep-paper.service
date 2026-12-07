@@ -1,0 +1,38 @@
+[Unit]
+# Paper-trades the #pxq-options-signals alerts on the Alpaca PAPER account by
+# tailing the alerter's own ledger. Source: pxq_stocks/research/quantdata/paper_trader.py
+Description=Paper-trade the sweep alerts on Alpaca (paper account only)
+Documentation=file:/opt/sweep-alerts/research/quantdata/paper_trader.py
+After=network-online.target sweep-alerts.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/sweep-alerts
+
+# Slack creds come from the alerter's env; the Alpaca PAPER keys live in their
+# own file so nothing else on the box inherits them. The trader refuses any key
+# that is not a paper key and only ever talks to paper-api.alpaca.markets.
+EnvironmentFile=/opt/sweep-alerts/.env
+EnvironmentFile=/opt/sweep-alerts/.env.alpaca-paper
+Environment=PYTHONUNBUFFERED=1
+
+ExecStart=/opt/sweep-alerts/.venv/bin/python -u \
+    /opt/sweep-alerts/research/quantdata/paper_trader.py run \
+    --interval 5 \
+    --hedge
+
+Restart=always
+RestartSec=30
+
+# pyarrow + requests, no pandas: ~70 MB. The box runs live bots; cap it well
+# under the alerter's 384M so a leak here dies first.
+MemoryMax=256M
+Nice=10
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sweep-paper
+
+[Install]
+WantedBy=multi-user.target

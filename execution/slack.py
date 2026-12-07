@@ -48,6 +48,17 @@ crashed unattended run is a real problem, and the more so the closer it sits to
 money. So `notify()` returns False and prints; only the explicit `Slack`
 methods raise, and those are for interactive and test use.
 
+Buttons: update() and respond()
+-------------------------------
+A message can carry Block Kit `blocks`, and an `actions` block of buttons is
+how the paper trader offers an exit from Slack (execution/slack_actions.py
+receives the clicks). Two verbs serve that: `Slack.update()` edits a message
+the bot posted (chat.update, so bot token only — a webhook returns no `ts` to
+edit), and the module-level `respond()` answers a click through the
+`response_url` Slack hands over with it, which needs no token at all and can
+replace the clicked message in place. A response_url lives 30 minutes and
+accepts five posts; it answers like a webhook, with a plain-text `ok`.
+
 The 200-that-means-no
 ---------------------
 Slack answers a rejected call with HTTP 200 and `{"ok": false, "error": …}`.
@@ -202,39 +213,12 @@ class Slack:
         return self._api("auth.test", {})
 
     def _post_webhook(self, text: str, blocks: list | None = None) -> dict:
-        """Post through an incoming webhook.
-
-        Unlike the Web API this answers `ok` as **plain text**, not JSON, and
-        signals failure with a non-200 whose body is the one-word reason. So
-        neither the `ok`-field check nor the JSON decode from `_api` applies.
-        """
+        """Post through an incoming webhook (see `post_url` for the protocol)."""
         payload: dict = {"text": text}
         if blocks:
             payload["blocks"] = blocks
-        body = json.dumps(payload).encode()
-
-        for attempt in range(MAX_RETRIES):
-            req = urllib.request.Request(
-                self.webhook, data=body,
-                headers={"Content-Type": "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=self._timeout) as resp:
-                    answer = resp.read().decode(errors="replace").strip()
-            except urllib.error.HTTPError as exc:
-                reason = exc.read().decode(errors="replace").strip()
-                if exc.code == 429 and attempt < MAX_RETRIES - 1:
-                    time.sleep(int(exc.headers.get("Retry-After", 1)))
-                    continue
-                hint = HINTS.get(reason)
-                raise SlackError(f"webhook: HTTP {exc.code} {reason[:120]}"
-                                 + (f" — {hint}" if hint else "")) from exc
-            except urllib.error.URLError as exc:
-                raise SlackError(f"webhook: {exc.reason}") from exc
-
-            if answer != "ok":
-                raise SlackError(f"webhook: {answer[:200]}")
-            return {"ok": True, "via": "webhook"}
-        raise SlackError(f"webhook: gave up after {MAX_RETRIES} attempts")
+        post_url(self.webhook, payload, what="webhook", timeout=self._timeout)
+        return {"ok": True, "via": "webhook"}
 
     def post(self, text: str, channel: str | None = None,
              thread_ts: str | None = None, blocks: list | None = None) -> dict:
@@ -259,6 +243,20 @@ class Slack:
             # `text` stays as the notification fallback even when blocks render.
             payload["blocks"] = blocks
         return self._api("chat.postMessage", payload)
+
+    def update(self, channel: str, ts: str, text: str, blocks: list | None = None) -> dict:
+        """Edit a message this bot posted (chat.update). `channel` and `ts` are
+        what `post()` returned on the token path; a webhook returns neither, so
+        there is nothing it could edit. Pass `blocks` to replace the message's
+        blocks — an empty list strips them (the way a button is taken down once
+        it has done its job); leave it None to keep them.
+        """
+        if not self._token:
+            raise SlackError("update() needs a bot token: a webhook cannot edit a message")
+        payload: dict = {"channel": channel, "ts": ts, "text": text}
+        if blocks is not None:
+            payload["blocks"] = blocks
+        return self._api("chat.update", payload)
 
     def channel_id(self, name: str) -> str:
         """Resolve '#name' to a 'C…' id. Needs the channels:read scope.
@@ -321,6 +319,58 @@ class Slack:
         if comment:
             payload["initial_comment"] = comment
         return self._api("files.completeUploadExternal", payload)
+
+
+def post_url(url: str, payload: dict, what: str = "webhook", timeout: int = 15) -> str:
+    """POST JSON to a webhook-style URL — an incoming webhook or an interaction's
+    response_url — and return Slack's answer, or raise.
+
+    Unlike the Web API these answer `ok` as **plain text**, not JSON, and
+    signal failure with a non-200 whose body is the one-word reason. So
+    neither the `ok`-field check nor the JSON decode from `_api` applies.
+    """
+    body = json.dumps(payload).encode()
+    for attempt in range(MAX_RETRIES):
+        req = urllib.request.Request(url, data=body,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                answer = resp.read().decode(errors="replace").strip()
+        except urllib.error.HTTPError as exc:
+            reason = exc.read().decode(errors="replace").strip()
+            if exc.code == 429 and attempt < MAX_RETRIES - 1:
+                time.sleep(int(exc.headers.get("Retry-After", 1)))
+                continue
+            hint = HINTS.get(reason)
+            raise SlackError(f"{what}: HTTP {exc.code} {reason[:120]}"
+                             + (f" — {hint}" if hint else "")) from exc
+        except urllib.error.URLError as exc:
+            raise SlackError(f"{what}: {exc.reason}") from exc
+
+        if answer != "ok":
+            raise SlackError(f"{what}: {answer[:200]}")
+        return answer
+    raise SlackError(f"{what}: gave up after {MAX_RETRIES} attempts")
+
+
+def respond(response_url: str, text: str | None = None, blocks: list | None = None,
+            replace_original: bool = False, in_channel: bool = False,
+            timeout: int = 15) -> None:
+    """Answer an interaction (a button click) through its response_url.
+
+    `replace_original` rewrites the message the button sat on — pass the
+    blocks it should now show, usually the old ones minus the `actions`
+    block. Otherwise a new message is posted: ephemeral to the clicker by
+    default, to the whole channel with `in_channel`. No token is involved;
+    the URL itself is the credential, good for 30 minutes and five posts.
+    """
+    payload: dict = {"replace_original": replace_original,
+                     "response_type": "in_channel" if in_channel else "ephemeral"}
+    if text is not None:
+        payload["text"] = text
+    if blocks is not None:
+        payload["blocks"] = blocks
+    post_url(response_url, payload, what="response_url", timeout=timeout)
 
 
 def notify(title: str, msg: str, channel: str | None = None) -> bool:

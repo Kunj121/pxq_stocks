@@ -355,3 +355,54 @@ def test_cli_reports_a_webhook_post_without_none_fields(hooked, monkeypatch, cap
     out = capsys.readouterr().out
     assert "posted via webhook" in out
     assert "None" not in out
+
+
+# -- buttons: update() and respond() -----------------------------------------
+
+def test_update_edits_a_posted_message_and_can_strip_its_blocks(client, monkeypatch):
+    opener = fake_urlopen([{"ok": True, "channel": "C1", "ts": "1.2"}])
+    monkeypatch.setattr(mod.urllib.request, "urlopen", opener)
+    client.update("C1", "1.2", "sold", blocks=[])
+    req = opener.calls[0]
+    assert req.full_url.endswith("/chat.update")
+    body = json.loads(req.data)
+    assert body == {"channel": "C1", "ts": "1.2", "text": "sold", "blocks": []}
+
+
+def test_update_needs_a_token(hooked):
+    with pytest.raises(mod.SlackError, match="bot token"):
+        hooked.update("C1", "1.2", "x")
+
+
+def test_respond_replaces_the_clicked_message(monkeypatch):
+    calls = []
+
+    def _open(req, timeout=None):
+        calls.append(req)
+        return FakeResponse(b"ok")
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", _open)
+    mod.respond("https://hooks.slack.com/actions/T/1/abc", text="done",
+                blocks=[{"type": "section"}], replace_original=True)
+    (req,) = calls
+    assert req.full_url == "https://hooks.slack.com/actions/T/1/abc"
+    body = json.loads(req.data)
+    assert body["replace_original"] is True and body["text"] == "done"
+    assert body["blocks"] == [{"type": "section"}]
+
+
+def test_respond_in_channel_by_choice_ephemeral_by_default(monkeypatch):
+    bodies = []
+    monkeypatch.setattr(mod.urllib.request, "urlopen",
+                        lambda req, timeout=None: bodies.append(json.loads(req.data)) or FakeResponse(b"ok"))
+    mod.respond("https://hooks.slack.com/actions/T/1/abc", text="a")
+    mod.respond("https://hooks.slack.com/actions/T/1/abc", text="b", in_channel=True)
+    assert [b["response_type"] for b in bodies] == ["ephemeral", "in_channel"]
+    assert all(b["replace_original"] is False for b in bodies)
+
+
+def test_respond_reports_a_dead_url(monkeypatch):
+    dead = urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b"no_service"))
+    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda req, timeout=None: (_ for _ in ()).throw(dead))
+    with pytest.raises(mod.SlackError, match="response_url: HTTP 404 no_service"):
+        mod.respond("https://hooks.slack.com/actions/T/1/abc", text="x")

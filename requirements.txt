@@ -18,5 +18,8 @@ jupyterlab
 # --- http, for any non-MCP calls you add later ---
 httpx
 
+# --- Slack Socket Mode: the paper trader's Exit/P&L buttons (execution/slack_actions.py) ---
+slack_sdk
+
 # --- tests ---
 pytest
