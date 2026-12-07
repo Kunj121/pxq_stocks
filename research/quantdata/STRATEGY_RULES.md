@@ -133,6 +133,15 @@ empty. AUTO lots are flat by then and not in it.
   healthy. By hand: `systemctl is-active sweep-alerts sweep-paper` on the droplet
 - **Weekly:** `paper_trader.py shadow` and `tape`
 
+## 10. Deploying a change (from a phone too)
+
+GitHub → Actions → **Deploy to droplet** → Run workflow: pick the branch, the part (`trader`, `alerter`,
+`watchdog`) and `deploy`, `rollback` or `status`. It deploys that branch's latest commit: the droplet runs the
+part's tests on it first (a failure changes nothing), backs up the live files, swaps them in and restarts; if
+the service does not come back up it restores the backup on its own. The key it uses can run nothing on the
+droplet but that script (research/deploy/droplet_deploy.sh). Unit files and `.env` are still by hand.
+Emergency shell from a phone: DigitalOcean → the droplet → Access → Launch Droplet Console.
+
 ## 9. Changelog of the rules
 
 | Date | Change |

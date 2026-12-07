@@ -1,0 +1,55 @@
+# Deploy button for the options stack on the droplet. Run it by hand: GitHub (web or mobile app) -> Actions ->
+# "Deploy to droplet" -> Run workflow, pick the branch whose latest commit you want, then the part and the action.
+# The SSH key can only run /opt/deploy/deploy.sh on the droplet (research/deploy/droplet_deploy.sh), which tests the
+# commit, backs up, swaps the files in and restarts, and rolls back on its own if the service does not come up.
+# Secrets (Settings -> Secrets and variables -> Actions): DROPLET_SSH_KEY, DROPLET_HOST, DROPLET_KNOWN_HOSTS.
+name: Deploy to droplet
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Which part"
+        type: choice
+        options: [trader, alerter, watchdog]
+        default: trader
+      action:
+        description: "deploy = this branch's latest commit; rollback = restore the last backup; status = just report"
+        type: choice
+        options: [deploy, rollback, status]
+        default: deploy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: droplet-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Run on the droplet
+        env:
+          KEY: ${{ secrets.DROPLET_SSH_KEY }}
+          HOST: ${{ secrets.DROPLET_HOST }}
+          KNOWN: ${{ secrets.DROPLET_KNOWN_HOSTS }}
+          TARGET: ${{ inputs.target }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+          case "$ACTION" in
+            deploy)   REQ="deploy $TARGET $GITHUB_SHA" ;;
+            rollback) REQ="rollback $TARGET" ;;
+            status)   REQ="status" ;;
+          esac
+          echo "Request: $REQ  (branch ${GITHUB_REF_NAME})"
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes "root@$HOST" "$REQ"
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
