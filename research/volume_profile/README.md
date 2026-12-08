@@ -169,3 +169,36 @@ Pre-register before testing, in the style of
 `research/dislocation/PREREG_INTRADAY.md`. One symbol is one symbol: with 2718
 META sessions the effective n is far smaller than it looks once overlapping
 and autocorrelated intraday windows are accounted for.
+
+## Air-pocket traversal backtest (`airpocket_bt.py`)
+
+The first directional test built on this engine: **buy when price enters a
+low-volume node from below, sell when it reaches the node's far edge.**
+
+```bash
+python -m research.volume_profile.airpocket_bt META --start 2016-01-04
+python -m research.volume_profile.airpocket_bt META --side both --max-hold 1
+python -m research.volume_profile.airpocket_bt META --hedge none --no-earnings
+pytest research/volume_profile/test_airpocket.py -q        # 9 offline checks
+```
+
+- **Pockets** come from a trailing 20-session composite, frozen at the prior
+  close. A pocket is a run of bins ≤25% of the POC, with a ≥40% shelf on both
+  sides and a width of at least 75bp.
+- **Entry:** a 5-minute close inside the pocket after a close at or below its
+  low edge. Fills at the next bar's open.
+- **Exits:**
+  - target: a touch of the far edge, which means the pocket was consumed;
+  - stop: a close more than a quarter of the pocket's width back below the
+    entry edge;
+  - time: 5 sessions.
+- **Earnings:** no entries on the report session or the reaction session, and
+  any open trade is closed at the report session's close. Dates are SEC 8-K
+  Item 2.02 filings.
+- **SPY hedge:** a beta × notional short, using a trailing 60-day beta. `net`
+  is hedged.
+- **Placebo:** every real pocket is paired with a same-width fake pocket at a
+  random spot in the same composite, traded with identical rules. The target
+  is one width away and the stop a quarter-width away, so the hit rate alone
+  is mostly geometry. **Real − placebo is the number that matters.**
+- **Outputs:** `out/airpocket/<SYM>/{trades_real,trades_placebo,pockets}.parquet`.
