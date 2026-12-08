@@ -84,6 +84,8 @@ class Params:
     beta_lookback: int = 60     # sessions of daily returns for the hedge ratio
     hedge_cost_bp: float = 1.0  # per side, SPY leg
     earnings: bool = True       # enforce the earnings blackout
+    locus: str = "vwap"         # vwap (falls back to typical) | spread (uniform over H-L;
+                                # use for bars coarser than a minute)
 
 
 # META 8-K Item 2.02 (results of operations) filing dates, from SEC EDGAR
@@ -132,8 +134,17 @@ def earnings_calendar(symbol: str, sessions: list) -> tuple[set, set]:
 
 # ---------------------------------------------------------------- pockets
 
-def composite(bars: pd.DataFrame, width: float) -> pd.Series:
+def composite(bars: pd.DataFrame, width: float, locus: str = "vwap") -> pd.Series:
     """Dense volume histogram (zeros included), indexed by bin low edge."""
+    if locus == "spread":
+        lo = np.floor(bars["low"].to_numpy(float) / width).astype(np.int64)
+        hi = np.floor(bars["high"].to_numpy(float) / width).astype(np.int64)
+        n = hi - lo + 1
+        k = np.repeat(lo, n) + (np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n))
+        v = np.repeat(bars["volume"].to_numpy(float) / n, n)
+        k0 = k.min()
+        out = np.bincount(k - k0, weights=v)
+        return pd.Series(out, index=(np.arange(len(out)) + k0) * width)
     px = (bars["vwap"] if "vwap" in bars else
           (bars["high"] + bars["low"] + bars["close"]) / 3.0).to_numpy(float)
     k = np.floor(px / width).astype(np.int64)
@@ -206,7 +217,7 @@ def daily_pockets(d: pd.DataFrame, p: Params) -> pd.DataFrame:
         hist_bars = pd.concat([by[s] for s in sessions[t - p.lookback:t]])
         prior_close = float(by[sessions[t - 1]]["close"].iloc[-1])
         width = _snap(prior_close * p.bin_bp / 1e4)
-        h = composite(hist_bars, width)
+        h = composite(hist_bars, width, p.locus)
         real = find_pockets(h, width, p)
         fake = placebos(h, width, real, rng)
         poc = float(h.index[int(h.to_numpy().argmax())]) + width / 2
@@ -221,7 +232,8 @@ def daily_pockets(d: pd.DataFrame, p: Params) -> pd.DataFrame:
 # ---------------------------------------------------------------- simulation
 
 def resample(d: pd.DataFrame, minutes: int) -> pd.DataFrame:
-    if minutes == 1:
+    step = d.index.to_series().diff().dropna().min() if len(d) > 1 else pd.Timedelta(minutes=1)
+    if minutes == 1 or pd.Timedelta(minutes=minutes) <= step:
         return d[["open", "high", "low", "close", "session"]]
     agg = {"open": "first", "high": "max", "low": "min", "close": "last"}
     out = []
