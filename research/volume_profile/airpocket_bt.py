@@ -23,7 +23,10 @@ session being traded):
   exit      target: price touches the far edge -> filled at the edge (or the
             open, if the bar gaps through it). That is "pocket consumed".
             stop: a bar closes back beyond the entry edge by `stop_frac` of
-            the pocket's width -> filled at the next bar's open.
+            the pocket's width -> filled at the next bar's open. With
+            `stop_atr`, that distance is capped at stop_atr x ATR(atr_n) as
+            of the signal bar. `max_width_bp` drops over-wide "pockets"
+            (old gaps rather than nodes).
             time: flat at the close of the `max_hold`-th session.
   earnings  no trading around earnings. Report sessions come from SEC 8-K
             Item 2.02 filing dates (META always reports after the close).
@@ -74,8 +77,11 @@ class Params:
     shelf: float = 0.40         # flank must reach shelf x POC
     sep: int = 6                # bins to look for a flank shelf
     min_width_bp: float = 75.0  # ignore pockets narrower than this
+    max_width_bp: float = 0.0   # ignore pockets wider than this (0 = no cap)
     bar: int = 5                # signal bar, minutes
     stop_frac: float = 0.25     # stop: close beyond entry edge by this x width
+    stop_atr: float = 0.0       # cap that distance at this x ATR (0 = no cap)
+    atr_n: int = 14             # ATR length, in signal bars, known at the signal bar
     max_hold: int = 5           # sessions, counting the entry session as 1
     side: str = "long"          # long | short | both
     cost_bp: float = 2.0        # per side
@@ -173,7 +179,8 @@ def find_pockets(hist: pd.Series, width: float, p: Params) -> list[tuple[float, 
         right = v[j + 1:j + 1 + p.sep]
         lo = float(hist.index[i])
         hi = float(hist.index[j]) + width
-        wide = (hi - lo) / lo * 1e4 >= p.min_width_bp
+        bp = (hi - lo) / lo * 1e4
+        wide = bp >= p.min_width_bp and (p.max_width_bp <= 0 or bp <= p.max_width_bp)
         if left.size and right.size and left.max() >= p.shelf * peak \
                 and right.max() >= p.shelf * peak and wide:
             out.append((lo, hi))
@@ -259,6 +266,7 @@ class Trade:
     reason: str = ""
     sessions_held: int = 0
     mfe_frac: float = 0.0       # best excursion, as a fraction of pocket width
+    stop_dist: float = float("nan")  # $ beyond the entry edge that a close must reach
     extra: dict = field(default_factory=dict)
 
 
@@ -280,6 +288,15 @@ def simulate(bars: pd.DataFrame, pockets: pd.DataFrame, p: Params,
     sess = bars["session"].to_numpy()
     new_sess = np.r_[True, sess[1:] != sess[:-1]]
     last_of_sess = np.r_[sess[1:] != sess[:-1], True]
+    pc = np.r_[np.nan, cl[:-1]]
+    tr = np.nanmax(np.c_[h - l, np.abs(h - pc), np.abs(l - pc)], axis=1)
+    atr = pd.Series(tr).rolling(p.atr_n, min_periods=p.atr_n).mean().to_numpy()
+
+    def stop_dist(lo: float, hi: float, i: int) -> float:
+        dist = p.stop_frac * (hi - lo)
+        if p.stop_atr > 0 and np.isfinite(atr[i]):
+            dist = min(dist, p.stop_atr * atr[i])
+        return dist
 
     trades: list[Trade] = []
     pos: Trade | None = None
@@ -291,12 +308,12 @@ def simulate(bars: pd.DataFrame, pockets: pd.DataFrame, p: Params,
             held += 1
         # ---- fill a pending entry at this bar's open
         if pending is not None and pos is None:
-            sd, lo, hi = pending
+            sd, lo, hi, sdist = pending
             pending = None
             through = o[i] >= hi if sd == "long" else o[i] <= lo
             inside = lo < o[i] < hi
             if inside and not through:
-                pos = Trade(kind, sd, sess[i], lo, hi, ts[i], o[i])
+                pos = Trade(kind, sd, sess[i], lo, hi, ts[i], o[i], stop_dist=sdist)
                 held = 1
         # ---- manage an open position on this bar
         if pos is not None:
@@ -307,7 +324,7 @@ def simulate(bars: pd.DataFrame, pockets: pd.DataFrame, p: Params,
                     px = max(o[i], pos.hi) if i != 0 else pos.hi
                     _close(pos, ts[i], px, "target", held, trades, c)
                     pos = None
-                elif cl[i] <= pos.lo - p.stop_frac * w and i + 1 < len(bars):
+                elif cl[i] <= pos.lo - pos.stop_dist and i + 1 < len(bars):
                     _close(pos, ts[i + 1], o[i + 1], "stop", held, trades, c)
                     pos = None
             else:
@@ -316,7 +333,7 @@ def simulate(bars: pd.DataFrame, pockets: pd.DataFrame, p: Params,
                     px = min(o[i], pos.lo)
                     _close(pos, ts[i], px, "target", held, trades, c)
                     pos = None
-                elif cl[i] >= pos.hi + p.stop_frac * w and i + 1 < len(bars):
+                elif cl[i] >= pos.hi + pos.stop_dist and i + 1 < len(bars):
                     _close(pos, ts[i + 1], o[i + 1], "stop", held, trades, c)
                     pos = None
             if pos is not None and last_of_sess[i] and sess[i] in report:
@@ -334,10 +351,10 @@ def simulate(bars: pd.DataFrame, pockets: pd.DataFrame, p: Params,
             prev = cl[i - 1]
             for lo, hi in pz:
                 if "long" in sides and prev <= lo < cl[i] < hi:
-                    pending = ("long", lo, hi)
+                    pending = ("long", lo, hi, stop_dist(lo, hi, i))
                     break
                 if "short" in sides and prev >= hi > cl[i] > lo:
-                    pending = ("short", lo, hi)
+                    pending = ("short", lo, hi, stop_dist(lo, hi, i))
                     break
     if pos is not None:
         _close(pos, ts[-1], cl[-1], "end", held, trades, c)

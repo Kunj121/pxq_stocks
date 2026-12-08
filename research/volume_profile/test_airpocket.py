@@ -148,3 +148,28 @@ def test_run_end_to_end_reports_placebo():
                         side="both", hedge="none", earnings=False))
     assert res["summary"]["real"]["n"] >= 1
     assert "placebo" in res["summary"]
+
+
+def test_max_width_drops_wide_pockets():
+    d = pd.concat(_two_shelves(10))
+    w = 0.25
+    h = composite(d, w)
+    assert len(find_pockets(h, w, P)) == 1
+    from dataclasses import replace
+    assert find_pockets(h, w, replace(P, max_width_bp=100)) == []
+
+
+def test_atr_cap_tightens_the_stop():
+    from dataclasses import replace
+    s = _two_shelves(10)
+    last = str((s[-1].index[0] + pd.offsets.BDay(1)).date())
+    # enter the pocket, then sag just below its low edge and stay there
+    path = np.r_[np.linspace(99.5, 101.5, 40), np.linspace(101.5, 99.9, 40), np.full(310, 99.9)]
+    d = pd.concat(s + [_session(last, path)])
+    pockets = daily_pockets(d, P)
+    bars = resample(d, P.bar)
+    loose = to_frame(simulate(bars, pockets, P, "real"))
+    tight = to_frame(simulate(bars, pockets, replace(P, stop_atr=0.3), "real"))
+    assert loose.iloc[0]["reason"] == "time"          # quarter-width stop never hit
+    assert tight.iloc[0]["reason"] == "stop"          # ATR-capped stop is
+    assert tight.iloc[0]["stop_dist"] < loose.iloc[0]["stop_dist"]
