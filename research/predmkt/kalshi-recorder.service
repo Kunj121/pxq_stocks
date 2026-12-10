@@ -1,0 +1,44 @@
+# Kalshi recorder: an isolated systemd unit. NOT installed by the deploy button.
+# Install by hand (see OPTIONS_ANCHORED_STRATEGY.md §7):
+#   cp kalshi-recorder.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now kalshi-recorder
+# Remove completely: systemctl disable --now kalshi-recorder && rm /etc/systemd/system/kalshi-recorder.service
+#
+# Isolation from sweep-paper / sweep-alerts:
+#  - own directory and venv (/opt/kalshi-recorder); never touches /opt/sweep-alerts
+#  - no After=/Requires=/Wants= on the trader units; they do not depend on it either
+#  - hard RAM ceiling: if it ever exceeds MemoryMax the kernel kills THIS cgroup only
+#  - lowest CPU and IO priority: the trader always wins contention
+#  - --rps 4: half the default, since the Kalshi sports bots share this IP
+#  - no Alpaca keys in its env, so it cannot share the trader's Alpaca rate limit
+[Unit]
+Description=Kalshi index-ladder recorder (research, read-only)
+StartLimitIntervalSec=1h
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/kalshi-recorder
+ExecStart=/opt/kalshi-recorder/.venv/bin/python research/predmkt/kalshi_recorder.py run --out /opt/kalshi-recorder/data --rps 4
+Restart=on-failure
+RestartSec=60
+
+MemoryHigh=250M
+MemoryMax=350M
+MemorySwapMax=0
+TasksMax=16
+Nice=15
+CPUWeight=10
+CPUQuota=25%
+IOSchedulingClass=idle
+IOWeight=10
+OOMScoreAdjust=900
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/kalshi-recorder/data
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

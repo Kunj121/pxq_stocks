@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import re
 import sys
 import time
@@ -71,6 +72,8 @@ class Config:
     chain_every: float = 60.0
     catalog_every: float = 3600.0
     flush_every: float = 300.0
+    max_buffer: int = 5000       # flush early once this many rows are buffered (bounds RAM)
+    min_free_mb: int = 2048      # stop writing (and say so) if the disk has less free than this
     focus_days: int = 1          # depth/trades for events closing today or next session
     focus_lo: float = 0.02       # skip markets already decided (yes mid outside lo..hi)
     focus_hi: float = 0.98
@@ -259,17 +262,38 @@ def _mid(top: dict) -> float:
 class Sink:
     """Buffers rows per stream; flushes each as a small parquet part file."""
 
-    def __init__(self, out: Path) -> None:
+    def __init__(self, out: Path, max_buffer: int = 5000, min_free_mb: int = 2048) -> None:
         self.out = Path(out)
         self.buf: dict[str, list[dict]] = {}
+        self.max_buffer = max_buffer
+        self.min_free_mb = min_free_mb
+        self.dropped = 0
+
+    def pending(self) -> int:
+        return sum(len(v) for v in self.buf.values())
 
     def add(self, stream: str, rows: list[dict]) -> None:
         if rows:
             self.buf.setdefault(stream, []).extend(rows)
+            if self.max_buffer and self.pending() >= self.max_buffer:
+                self.flush()
+
+    def free_mb(self) -> float:
+        p = self.out
+        while not p.exists() and p != p.parent:
+            p = p.parent
+        return shutil.disk_usage(p).free / 2**20
 
     def flush(self, now: datetime | None = None) -> dict[str, int]:
-        import pandas as pd
         now = (now or datetime.now(ET)).astimezone(ET)
+        if self.min_free_mb and self.free_mb() < self.min_free_mb:
+            n = self.pending()
+            self.dropped += n
+            self.buf = {}
+            print(f"recorder: disk free < {self.min_free_mb} MB, dropped {n} rows "
+                  f"({self.dropped} total); not writing", file=sys.stderr, flush=True)
+            return {}
+        import pandas as pd
         wrote = {}
         for stream, rows in list(self.buf.items()):
             if not rows:
@@ -294,7 +318,7 @@ class Recorder:
         self.a = alpaca if alpaca is not None else (Http(5.0, ah) if ah else None)
         if self.a is None:
             print("recorder: no Alpaca keys -> chain/underlying streams skipped", file=sys.stderr)
-        self.sink = sink or Sink(cfg.out)
+        self.sink = sink or Sink(cfg.out, cfg.max_buffer, cfg.min_free_mb)
         self.series_meta: dict[str, dict] = {}
         self.tops: dict[str, dict] = {}            # ticker -> latest top row
         self.events: dict[str, set] = {}           # series -> open event tickers
@@ -523,10 +547,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cmd", choices=["run", "once", "series"])
     ap.add_argument("--out", default=None)
+    ap.add_argument("--rps", type=float, default=None, help="Kalshi requests/s cap")
     a = ap.parse_args()
     cfg = Config()
     if a.out:
         cfg.out = Path(a.out)
+    if a.rps:
+        cfg.kalshi_rps = a.rps
     rec = Recorder(cfg)
     if a.cmd == "run":
         try:

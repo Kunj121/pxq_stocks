@@ -104,3 +104,20 @@ def test_chain_rows_parse_occ():
     r = kr.chain_rows("SPY", {"SPY261210C00725000": {"latestQuote": {"bp": 1.0, "ap": 1.1, "t": "x"},
                                                      "greeks": {"delta": 0.5}, "impliedVolatility": 0.2}}, NOW)[0]
     assert (r["expiry"], r["right"], r["strike"], r["bid"], r["delta"]) == ("2026-12-10", "C", 725.0, 1.0, 0.5)
+
+
+def test_sink_flushes_early_at_buffer_cap(tmp_path):
+    s = kr.Sink(tmp_path, max_buffer=3, min_free_mb=0)
+    s.add("tops", [{"a": 1}, {"a": 2}])
+    assert s.pending() == 2
+    s.add("tops", [{"a": 3}])
+    assert s.pending() == 0
+    assert list(tmp_path.rglob("*.parquet"))
+
+
+def test_sink_refuses_to_write_when_disk_low(tmp_path):
+    s = kr.Sink(tmp_path, max_buffer=0, min_free_mb=10**12)
+    s.add("tops", [{"a": 1}])
+    assert s.flush() == {}
+    assert s.dropped == 1 and s.pending() == 0
+    assert not list(tmp_path.rglob("*.parquet"))
