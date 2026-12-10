@@ -177,3 +177,38 @@ recorded depth to deploy a meaningful book. Then paper-trade before any capital.
   - fee changes (Kalshi and Polymarket have both changed fees on these series);
   - market maker programs and rebates, which can make the maker version profitable on their own.
 - **Capacity:** the international books were tiny. If Kalshi's index books aren't materially deeper, this is a small strategy however good the signal.
+
+## 7. The Kalshi recorder (`kalshi_recorder.py`), built 2026-12-10
+
+Read-only. It records §4's streams for Kalshi's S&P 500 and Nasdaq-100 contracts.
+
+```bash
+python -m research.predmkt.kalshi_recorder series   # what it would record right now
+python -m research.predmkt.kalshi_recorder once     # one pass of every stream
+python -m research.predmkt.kalshi_recorder run      # the recorder: 09:00-16:30 ET weekdays, results at 17:15
+pytest research/predmkt/test_kalshi_recorder.py -q  # 5 offline checks
+```
+
+**What Kalshi actually lists** (probed 2026-12-10):
+- Daily close ladders and brackets: `KXINX` and `KXNASDAQ100`, about 30 markets per event.
+- Hourly above/below contracts: `KXINXU` and `KXNASDAQ100U`, 10:00-16:00, up to 60-150 strikes each.
+- Weekly `KXINXW` and up/down `KXINXZ` / `KXNASDAQ100Z` are recorded when listed.
+- **No single-stock price ladders exist.** The company series are KPI and revenue markets.
+- Volume on 12-09: the S&P daily event traded about 188k contracts; the S&P 16:00 hourly event about 443k.
+
+**Streams and cadence:**
+| stream | cadence | what it holds |
+|---|---|---|
+| `tops` | every 30 s | top of book for every open market, from a paged list call |
+| `depth` | every 60 s | full book for up to 300 focus markets: two-sided, mid 2-98c, closing within one session, tightest first |
+| `trades` | every 60 s | every print in the focus events, deduplicated by trade id |
+| `catalog` | hourly | every market's terms, plus the series' settlement sources and fee type |
+| `results` | daily, 17:15 ET | settled markets, including `expiration_value`, the official index close that rebuilds the SPX/SPY basis |
+| `chain`, `underlying` | 60 s / 30 s | SPY/QQQ options within ±5% of spot for the matching expiries; needs Alpaca paper keys and skips without them |
+
+**One live pass at 04:52 ET on 12-10:**
+- 374 Kalshi calls, about 47 s at 8 requests a second.
+- 3,340 open markets, about 470 KB in all.
+- At the 30 s / 60 s cadences this works out to roughly 50 MB a day.
+
+**Not installed anywhere.** Running it on the droplet means a new systemd unit of its own with the caps in §4.7. That is a by-hand step, and it must not share a unit with the trader or the alerter.
