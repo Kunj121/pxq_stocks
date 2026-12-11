@@ -498,7 +498,8 @@ class Recorder:
         n["kalshi_calls"] = self.k.calls
         return n
 
-    def run(self) -> None:
+    def run(self, until: str | None = None) -> None:
+        """Record until killed, or until `until` (HH:MM ET) today, then flush and return."""
         cfg = self.cfg
         due = {k: 0.0 for k in ("catalog", "tops", "depth", "trades", "chain", "flush")}
         every = {"catalog": cfg.catalog_every, "tops": cfg.tops_every, "depth": cfg.depth_every,
@@ -511,6 +512,9 @@ class Recorder:
             hm = now.strftime("%H:%M")
             live = now.weekday() < 5 and cfg.session_start <= hm <= cfg.session_end
             mono = time.monotonic()
+            if until and hm >= until:
+                print(f"  {hm} stop time reached; flushed {self.sink.flush(now)}", flush=True)
+                return
             try:
                 if live:
                     for job in ("catalog", "tops", "depth", "trades", "chain"):
@@ -547,6 +551,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cmd", choices=["run", "once", "series"])
     ap.add_argument("--out", default=None)
+    ap.add_argument("--until", default=None, help="HH:MM ET: stop cleanly then (run only)")
     ap.add_argument("--rps", type=float, default=None, help="Kalshi requests/s cap")
     a = ap.parse_args()
     cfg = Config()
@@ -557,7 +562,7 @@ def main() -> int:
     rec = Recorder(cfg)
     if a.cmd == "run":
         try:
-            rec.run()
+            rec.run(a.until)
         except KeyboardInterrupt:
             print("flushed on exit:", rec.sink.flush())
     elif a.cmd == "once":
