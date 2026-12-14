@@ -2237,7 +2237,10 @@ class Trader:
         except Exception as exc:  # noqa: BLE001
             print(f"  trend score for {name_of(lot)}: {exc}", file=sys.stderr)
         ok = runner_qualifies(trend, lot["ticker"], now)
+        qty = held_of(lot) or int(lot.get("qty") or 0)
+        keep = int(round(qty * RUNNER_FRAC))           # whole contracts: 1-2 lots keep none, 3-6 keep 1
         lot["runner"] = {"status": "open", "frac": RUNNER_FRAC, "trail": RUNNER_TRAIL,
+                         "qty": qty, "keep": keep,
                          "sold_gain": round(gain, 5), "peak": round(gain, 5),
                          "started": now.isoformat(timespec="seconds"),
                          "trend": trend, "qualifies": ok}
@@ -2264,8 +2267,14 @@ class Trader:
             return
         f = rn["frac"]
         blended = (1 - f) * rn["sold_gain"] + f * gain
+        # the same blend in whole contracts, and the whole lot held as the runner (the only
+        # way a 1-contract lot can run): the report reads all three
+        q, k = rn.get("qty") or 0, rn.get("keep") or 0
+        whole = (q - k) / q * rn["sold_gain"] + k / q * gain if q else None
         rn.update(status="closed", why=why, gain=round(gain, 5), blended=round(blended, 5),
-                  vs_target=round(blended - rn["sold_gain"], 5), at=now.isoformat(timespec="seconds"))
+                  vs_target=round(blended - rn["sold_gain"], 5),
+                  vs_target_whole=None if whole is None else round(whole - rn["sold_gain"], 5),
+                  vs_target_all=round(gain - rn["sold_gain"], 5), at=now.isoformat(timespec="seconds"))
         self.state.event("runner", id=lot["id"], symbol=lot["symbol"], why=why,
                          runner=f"{gain*100:+.1f}%", peak=f"{rn['peak']*100:+.1f}%",
                          blended=f"{blended*100:+.2f}%", vs_target=f"{(blended - rn['sold_gain'])*100:+.2f}%",
@@ -3006,23 +3015,32 @@ def runner_report(state_path: Path = STATE_FILE) -> int:
     if not run:
         print("no runner shadows yet (logged on AUTO target hits since 2026-12-14)")
     else:
-        print(f"{'lot':20s} {'session':10s} {'score':>5s} {'qual':>4s} {'target':>7s} {'peak':>7s} "
-              f"{'runner':>7s} {'how':5s} {'blend-tgt':>9s}")
+        print(f"{'lot':20s} {'session':10s} {'qty':>3s} {'keep':>4s} {'score':>5s} {'qual':>4s} {'target':>7s} "
+              f"{'peak':>7s} {'runner':>7s} {'how':5s} {'1/4-tgt':>8s} {'whole':>7s} {'all-tgt':>8s}")
         by = {True: [], False: []}
+        alt = {True: {"whole": [], "all": []}, False: {"whole": [], "all": []}}
+        f2 = lambda v: "" if v is None else format(v * 100, "+.2f")
         for l in sorted(run, key=lambda l: l.get("signal_ts", "")):
             rn = l["runner"]
             tr = rn.get("trend") or {}
+            qk = bool(rn.get("qualifies"))
             if rn.get("vs_target") is not None:
-                by[bool(rn.get("qualifies"))].append(rn["vs_target"])
-            print(f"{name_of(l):20s} {l.get('entry_session', ''):10s} {tr.get('score', ''):>5} "
-                  f"{'yes' if rn.get('qualifies') else 'no':>4s} {pct(rn.get('sold_gain')):>7s} "
+                by[qk].append(rn["vs_target"])
+                for key, field in (("whole", "vs_target_whole"), ("all", "vs_target_all")):
+                    if rn.get(field) is not None:
+                        alt[qk][key].append(rn[field])
+            print(f"{name_of(l):20s} {l.get('entry_session', ''):10s} {rn.get('qty', ''):>3} {rn.get('keep', ''):>4} "
+                  f"{tr.get('score', ''):>5} {'yes' if qk else 'no':>4s} {pct(rn.get('sold_gain')):>7s} "
                   f"{pct(rn.get('peak')):>7s} {pct(rn.get('gain')):>7s} {rn.get('why', 'open'):5s} "
-                  f"{'' if rn.get('vs_target') is None else format(rn['vs_target'] * 100, '+.2f'):>9s}")
+                  f"{f2(rn.get('vs_target')):>8s} {f2(rn.get('vs_target_whole')):>7s} {f2(rn.get('vs_target_all')):>8s}")
         for k, v in by.items():
             if v:
-                print(f"{'qualifying' if k else 'not qualifying'}: {len(v)} closed, keeping "
-                      f"{RUNNER_FRAC:.0%} with a {RUNNER_TRAIL:.0%}-of-peak trail adds "
-                      f"{statistics.mean(v)*100:+.2f} pts a lot on average")
+                w, a = alt[k]["whole"], alt[k]["all"]
+                print(f"{'qualifying' if k else 'not qualifying'}: {len(v)} closed, pts a lot vs selling all at "
+                      f"target: keep {RUNNER_FRAC:.0%} {statistics.mean(v)*100:+.2f}"
+                      + (f" · in whole contracts {statistics.mean(w)*100:+.2f}" if w else "")
+                      + (f" · hold the whole lot {statistics.mean(a)*100:+.2f}" if a else "")
+                      + f" ({RUNNER_TRAIL:.0%}-of-peak trail)")
     ev = [l for l in lots if l.get("iv_rv") is not None]
     if ev:
         hot = [l for l in ev if l.get("event_iv")]

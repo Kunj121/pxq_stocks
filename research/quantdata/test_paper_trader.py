@@ -2005,6 +2005,10 @@ def test_runner_trails_out_after_the_live_sale(trader):
     t.track_runners(NOW + timedelta(minutes=60), SESSION)
     assert rn["status"] == "closed" and rn["why"] == "trail"
     assert rn["blended"] == pytest.approx(0.75 * rn["sold_gain"] + 0.25 * out, abs=1e-4)
+    q, k = rn["qty"], rn["keep"]
+    assert q == lot["size"] and k == round(q * 0.25)
+    assert rn["vs_target_whole"] == pytest.approx(k / q * (out - rn["sold_gain"]), abs=1e-4)
+    assert rn["vs_target_all"] == pytest.approx(out - rn["sold_gain"], abs=1e-4)
 
 
 def test_runner_closes_at_eod_and_stale_ones_are_lost(trader):
@@ -2052,4 +2056,4 @@ def test_runner_report_reads_the_state(trader, capsys):
     state.save()
     assert T.runner_report(state.path) == 0
     out = capsys.readouterr().out
-    assert "not qualifying: 1 closed" in out and "IV/RV20 on 1 lots; 1 at 1.5x" in out
+    assert "not qualifying: 1 closed" in out and "hold the whole lot" in out and "IV/RV20 on 1 lots; 1 at 1.5x" in out
