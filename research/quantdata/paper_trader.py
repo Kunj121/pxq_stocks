@@ -8,6 +8,7 @@
     python research/quantdata/paper_trader.py tape         # each lot's tape at the print, with/against
     python research/quantdata/paper_trader.py depth        # each entry's size vs the ask size, and the mid after the fill
     python research/quantdata/paper_trader.py shadow       # 0-1 dte calls: the traded 0.3σ exit beside the logged 0.2σ one
+    python research/quantdata/paper_trader.py runner       # target hits: trend score and a kept-quarter runner (logged only)
 
 What it trades
 --------------
@@ -150,6 +151,11 @@ AUTO
            beside it on every such lot (`shadow`, see `_shadow`).
     (Earlier versions: a +5 %/+10 % half-and-half ladder over two hours, and
     before that a momentum test; the user cut both down on 2026-11-16.)
+    runner logged, never traded (2026-12-14): at every AUTO target hit the day's trend score
+           (`trend_score`) is recorded and RUNNER_FRAC of the lot is imagined kept, trailed
+           out at RUNNER_TRAIL of its peak gain or at AUTO_EOD (`runner`, `track_runners`).
+           Each lot also logs its IV against RV20 and the target min(IV, RV_CAP x RV20)
+           would have set (`iv_rv`, `event_iv`, `target_rv_pct`).
     (The intraday momentum test is kept in `momentum_agrees` but not called:
     the user set it aside on 2026-11-13.)
 
@@ -358,6 +364,25 @@ SHADOW_KELLY = 2.0            # and the dollars at 2x full Kelly, both exits ("s
 MOMENTUM_LONG_MIN = 15
 MOMENTUM_SHORT_MIN = 5
 MOMENTUM_MIN_BARS = 8
+# Runner shadow (2026-12-14, "sure"): logged, never traded. When an AUTO lot hits its target,
+# a quarter is imagined kept and trailed; the day's trend score is recorded beside it so
+# `runner` can say whether trend days pay for holding. Thresholds are the ones tested on
+# 9/15-12/10 5-minute bars (905 checkpoints): ER over the last hour, VWAP side and slope,
+# SPY since the open, day range vs ATR20 with price near the edge.
+RUNNER_FRAC = 0.25            # the share imagined kept past the target
+RUNNER_TRAIL = 0.5            # the runner sells when its gain falls to this fraction of its peak
+RUNNER_AFTER = "11:00"        # the 10:30 checkpoint failed in the test: earlier hits never qualify
+RUNNER_SKIP = ("TSLA",)       # no effect in the test
+TREND_ER = 0.4
+TREND_SPY = 0.002
+TREND_ATR = 0.6
+TREND_EXT = 0.2
+TREND_VWAP_LAG = 30           # minutes: VWAP slope is now against this long ago
+# IV against realised vol (logged, never traded): an IV carrying an event premium (earnings
+# before expiry) overstates the intraday move the sigma target assumes. The droplet has no
+# earnings feed, so the tag is IV / RV20 and the would-be target uses min(IV, RV_CAP x RV20).
+RV_CAP = 1.2
+EVENT_IV_RV = 1.5             # IV at least this multiple of RV20 is tagged `event_iv`
 
 # -- exposure and hedge ------------------------------------------------------
 BETAS_FILE = ROOT / "data" / "spy_betas.parquet"
@@ -536,6 +561,89 @@ def momentum_agrees(bars: list[dict], direction: str, now: datetime,
     return sign * (last - first) > 0 and sign * (last - float(short[0]["c"])) > 0
 
 
+def _bar_t(b: dict) -> datetime:
+    return datetime.fromisoformat(str(b["t"]).replace("Z", "+00:00"))
+
+
+def trend_score(bars: list[dict], spy_bars: list[dict], daily: list[dict], direction: str,
+                now: datetime) -> dict | None:
+    """The four-part trend-day score at `now`, in the trade's direction (BULL / BEAR).
+    `bars` / `spy_bars` are today's 1-minute bars (t, o, h, l, c, v, optional vw) from the
+    open; `daily` are prior daily bars (h, l, c) for ATR20, oldest first, today excluded.
+    Each part is True / False / None (not measurable); `score` counts the Trues.
+    Causal: only bars that began before `now` are used."""
+    et = now.astimezone(ET)
+    open_ = et.replace(hour=9, minute=30, second=0, microsecond=0)
+    day = sorted((b for b in bars if open_ <= _bar_t(b) < now), key=lambda b: b["t"])
+    if len(day) < 10:
+        return None
+    d = 1 if direction == "BULL" else -1
+    px = float(day[-1]["c"])
+    # efficiency over the last hour, on 5-minute closes (the test's grid; 1-minute ER runs lower)
+    hour = [b for b in day if _bar_t(b) >= now - timedelta(minutes=60)]
+    c5 = [float(b["c"]) for i, b in enumerate(hour) if (len(hour) - 1 - i) % 5 == 0]
+    path = sum(abs(c5[i] - c5[i - 1]) for i in range(1, len(c5)))
+    net = c5[-1] - c5[0] if c5 else 0.0
+    er = abs(net) / path if path > 0 else None
+    er_ok = None if er is None else (er > TREND_ER and d * net > 0)
+    # VWAP: price on the trade's side and VWAP sloping that way over the last TREND_VWAP_LAG minutes
+    pv = vv = 0.0
+    lag = None
+    cut = now - timedelta(minutes=TREND_VWAP_LAG)
+    for b in day:
+        v = float(b.get("v") or 0)
+        tp = float(b["vw"]) if b.get("vw") else (float(b["h"]) + float(b["l"]) + float(b["c"])) / 3
+        pv += tp * v
+        vv += v
+        if _bar_t(b) <= cut and vv > 0:
+            lag = pv / vv
+    vwap = pv / vv if vv > 0 else None
+    vwap_ok = None if vwap is None or lag is None else (d * (px - vwap) > 0 and d * (vwap - lag) > 0)
+    # SPY since the open
+    sd = sorted((b for b in spy_bars if open_ <= _bar_t(b) < now), key=lambda b: b["t"])
+    spy_ret = float(sd[-1]["c"]) / float(sd[0]["o"]) - 1 if sd and float(sd[0].get("o") or 0) > 0 else None
+    spy_ok = None if spy_ret is None else d * spy_ret > TREND_SPY
+    # range: at least TREND_ATR x ATR20 wide and price in the trade-side TREND_EXT of it
+    hi = max(float(b["h"]) for b in day)
+    lo = min(float(b["l"]) for b in day)
+    trs = []
+    for i in range(1, len(daily)):
+        h, l, pc = float(daily[i]["h"]), float(daily[i]["l"]), float(daily[i - 1]["c"])
+        trs.append(max(h - l, abs(h - pc), abs(l - pc)))
+    atr = sum(trs[-20:]) / len(trs[-20:]) if len(trs) >= 20 else None
+    pos = (px - lo) / (hi - lo) if hi > lo else None
+    if atr is None or pos is None:
+        rng_ok = None
+    else:
+        edge = pos >= 1 - TREND_EXT if d > 0 else pos <= TREND_EXT
+        rng_ok = (hi - lo) >= TREND_ATR * atr and edge
+    parts = dict(er_ok=er_ok, vwap_ok=vwap_ok, spy_ok=spy_ok, rng_ok=rng_ok)
+    return dict(parts, score=sum(1 for v in parts.values() if v),
+                er=None if er is None else round(er, 3),
+                vwap_gap=None if vwap is None else round(px / vwap - 1, 5),
+                spy_ret=None if spy_ret is None else round(spy_ret, 5),
+                range_atr=None if atr is None else round((hi - lo) / atr, 3),
+                range_pos=None if pos is None else round(pos, 3))
+
+
+def runner_qualifies(trend: dict | None, ticker: str, now: datetime) -> bool:
+    """The suggested rule: after RUNNER_AFTER, not a RUNNER_SKIP name, on the right side of
+    a sloping VWAP and exactly two of the other three (a full 4/4 read as exhaustion in the
+    test: 48 % continuation against 55 % at 3)."""
+    if not trend or ticker.upper() in RUNNER_SKIP or hhmm(now) < RUNNER_AFTER:
+        return False
+    return bool(trend.get("vwap_ok")) and trend.get("score") == 3
+
+
+def realized_vol(closes: list[float], n: int = 20) -> float | None:
+    """Annualised close-to-close vol over the last `n` returns."""
+    c = [float(x) for x in closes if x and float(x) > 0]
+    if len(c) < n + 1:
+        return None
+    r = [math.log(c[i] / c[i - 1]) for i in range(len(c) - n, len(c))]
+    return statistics.stdev(r) * math.sqrt(252) if len(r) > 1 else None
+
+
 def load_betas(path: Path = BETAS_FILE) -> dict[str, tuple[float, datetime | None]]:
     """ticker -> (beta, asof_date). Empty when the table is missing."""
     if not path.is_file():
@@ -711,6 +819,13 @@ class Alpaca:
                        start=start, feed="sip", limit=sessions * 2 + 10) or {}
         bars = (out.get("bars", {}) or {}).get(ticker, [])[-sessions:]
         return [(b["t"][:10], float(b["c"])) for b in bars]
+
+    def daily_bars(self, ticker: str, sessions: int = 22) -> list[dict]:
+        """The last `sessions` daily bars (t, o, h, l, c, v), oldest first."""
+        start = (datetime.now(timezone.utc) - timedelta(days=sessions * 2 + 10)).strftime("%Y-%m-%d")
+        out = self.get("/v2/stocks/bars", base=DATA_BASE, symbols=ticker, timeframe="1Day",
+                       start=start, feed="sip", limit=sessions * 2 + 10) or {}
+        return (out.get("bars", {}) or {}).get(ticker, [])[-sessions:]
 
     def sessions(self, start: str, end: str) -> list[str]:
         return [d["date"] for d in self.get("/v2/calendar", start=start, end=end) or []]
@@ -975,6 +1090,7 @@ class Trader:
         self.z = z
         self._adv: dict[str, float | None] = {}
         self._pc: dict[tuple[str, str], float | None] = {}   # (ticker, session) -> prior close
+        self._daily: dict[tuple[str, str], list[dict]] = {}  # (ticker, session) -> prior daily bars
 
     def premium_bp(self, ticker: str, premium: float) -> float | None:
         """The sweep's premium as basis points of the name's average daily $ volume."""
@@ -1778,6 +1894,11 @@ class Trader:
         lot["band_pct"] = band
         lot["target_z"] = z if kind == "sigma" else None
         lot["target_basis"] = basis if kind == "sigma" else "fixed"
+        if kind == "sigma":
+            try:
+                self._iv_rv(lot, iv if basis == "snapshot" else lot.get("signal_iv"), tgt)
+            except Exception as exc:  # noqa: BLE001 — a log, never allowed to stop a fill
+                print(f"  iv/rv for {name_of(lot)}: {exc}", file=sys.stderr)
         self.state.event("target", id=lot["id"], symbol=lot["symbol"], basis=lot["target_basis"],
                          sigma_1h=None if sig is None else f"{sig*100:.1f}%", target=f"{tgt*100:.2f}%",
                          z=lot["target_z"], window=f"{w:g}h")
@@ -2070,6 +2191,111 @@ class Trader:
                 continue
             self._shadow(lot, bid / avg - 1, now)
 
+    def _prior_daily(self, ticker: str, session: str) -> list[dict]:
+        key = (ticker, session)
+        if key not in self._daily:
+            bars = self.api.daily_bars(ticker, 22)
+            self._daily[key] = [b for b in bars if str(b["t"])[:10] < session]
+        return self._daily[key]
+
+    def _iv_rv(self, lot: dict, iv, tgt: float) -> None:
+        """Log the IV the target used against the name's 20-day realised vol, and the target
+        that IV capped at RV_CAP x RV20 would have set (sigma is linear in IV). Never traded."""
+        try:
+            iv = float(iv)
+        except (TypeError, ValueError):
+            return
+        if iv <= 0:
+            return
+        rv = realized_vol([c for _, c in self.api.daily_closes(lot["ticker"], 26)])
+        if not rv:
+            return
+        ratio = iv / rv
+        lot.update(iv_used=round(iv, 4), rv20=round(rv, 4), iv_rv=round(ratio, 3),
+                   event_iv=ratio >= EVENT_IV_RV,
+                   target_rv_pct=round(tgt * min(1.0, RV_CAP * rv / iv), 5))
+        self.state.event("iv_rv", id=lot["id"], symbol=lot["symbol"], iv=f"{iv*100:.0f}%",
+                         rv20=f"{rv*100:.0f}%", ratio=round(ratio, 2), event_iv=lot["event_iv"],
+                         target=f"{tgt*100:.2f}%", target_rv=f"{lot['target_rv_pct']*100:.2f}%")
+
+    def _start_runner(self, lot: dict, gain: float, now: datetime) -> None:
+        """At the live target: score the day in the trade's direction and open the runner
+        shadow, a RUNNER_FRAC slice imagined kept and trailed (see `_runner`). Opened on
+        every target hit, whether or not the rule qualifies, so `runner` can compare both."""
+        if lot.get("runner"):
+            return
+        trend = None
+        try:
+            et = now.astimezone(ET)
+            mins = int((et - et.replace(hour=9, minute=30, second=0, microsecond=0)).total_seconds() // 60) + 2
+            if mins > 10:
+                session = et.strftime("%Y-%m-%d")
+                bars = self.api.minute_bars(lot["ticker"], mins)
+                spy = self.api.minute_bars(HEDGE_SYMBOL, mins)
+                trend = trend_score(bars, spy, self._prior_daily(lot["ticker"], session),
+                                    "BULL" if lot["right"] == "CALL" else "BEAR", now)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  trend score for {name_of(lot)}: {exc}", file=sys.stderr)
+        ok = runner_qualifies(trend, lot["ticker"], now)
+        lot["runner"] = {"status": "open", "frac": RUNNER_FRAC, "trail": RUNNER_TRAIL,
+                         "sold_gain": round(gain, 5), "peak": round(gain, 5),
+                         "started": now.isoformat(timespec="seconds"),
+                         "trend": trend, "qualifies": ok}
+        self.state.event("runner_open", id=lot["id"], symbol=lot["symbol"], gain=f"{gain*100:+.1f}%",
+                         score=None if trend is None else trend["score"], qualifies=ok,
+                         **({} if trend is None else {k: trend[k] for k in
+                                                      ("er_ok", "vwap_ok", "spy_ok", "rng_ok")}))
+
+    def _runner(self, lot: dict, gain: float, now: datetime) -> None:
+        """Trail the imagined runner: sell when its gain falls to RUNNER_TRAIL of its peak,
+        or at AUTO_EOD. The blended lot is (1 - frac) at the target plus frac at this exit."""
+        rn = lot.get("runner")
+        if not rn or rn["status"] != "open":
+            return
+        if gain > rn["peak"]:
+            rn["peak"] = round(gain, 5)
+            rn["peak_at"] = now.isoformat(timespec="seconds")
+        why = None
+        if hhmm(now) >= AUTO_EOD:
+            why = "eod"
+        elif gain <= rn["peak"] * rn["trail"]:
+            why = "trail"
+        if why is None:
+            return
+        f = rn["frac"]
+        blended = (1 - f) * rn["sold_gain"] + f * gain
+        rn.update(status="closed", why=why, gain=round(gain, 5), blended=round(blended, 5),
+                  vs_target=round(blended - rn["sold_gain"], 5), at=now.isoformat(timespec="seconds"))
+        self.state.event("runner", id=lot["id"], symbol=lot["symbol"], why=why,
+                         runner=f"{gain*100:+.1f}%", peak=f"{rn['peak']*100:+.1f}%",
+                         blended=f"{blended*100:+.2f}%", vs_target=f"{(blended - rn['sold_gain'])*100:+.2f}%",
+                         qualifies=rn["qualifies"])
+
+    def track_runners(self, now: datetime, session: str) -> None:
+        """Read the bid for every open runner shadow until it trails out or 15:50. One left
+        over from an earlier session (the trader was down at 15:50) closes as 'lost'."""
+        for lot in self.state.lots.values():
+            rn = lot.get("runner")
+            if not rn or rn["status"] != "open":
+                continue
+            if lot.get("entry_session") != session:
+                rn.update(status="closed", why="lost", gain=None, at=now.isoformat(timespec="seconds"))
+                continue
+            buys = [f for f in lot.get("fills", []) if f["side"] == "buy"]
+            n = sum(f["qty"] for f in buys)
+            avg = sum(f["qty"] * f["price"] for f in buys) / n if n else float(lot.get("entry_price") or 0)
+            try:
+                q = self.api.quote(lot["symbol"]) or {}
+            except TraderError as exc:
+                print(f"  runner {name_of(lot)}: {exc}", file=sys.stderr)
+                continue
+            bid = float(q.get("bp") or 0)
+            if bid <= 0 or avg <= 0:
+                if hhmm(now) >= AUTO_EOD:
+                    rn.update(status="closed", why="eod", gain=None, at=now.isoformat(timespec="seconds"))
+                continue
+            self._runner(lot, bid / avg - 1, now)
+
     def _auto(self, lot: dict, qty: int, gain: float, now: datetime, clock: str) -> None:
         self._shadow(lot, gain, now)
         opened = datetime.fromisoformat(lot["opened_at"])
@@ -2080,7 +2306,12 @@ class Trader:
         unit_how = (f"{lot.get('target_z') or self.z:g}σ" if sigma_based else "fixed") + (f"·√{w:g}h" if w != 1.0 else "")
         target = lot.get("target_pct", AUTO_TARGET)
         if gain >= target:
-            return self.sell(lot, qty, f"+{gain*100:.1f}%, target +{target*100:.1f}% ({unit_how})", now)
+            self.sell(lot, qty, f"+{gain*100:.1f}%, target +{target*100:.1f}% ({unit_how})", now)
+            try:                            # after the sale is in: the bar reads never delay it
+                self._start_runner(lot, gain, now)
+            except Exception as exc:  # noqa: BLE001 — a log, never allowed to touch the sale
+                print(f"  runner for {name_of(lot)}: {exc}", file=sys.stderr)
+            return
         if now - opened >= timedelta(hours=w):
             unit = lot.get("band_pct", target) if sigma_based else AUTO_STOP * math.sqrt(w)
             left = hours_left(now)
@@ -2288,6 +2519,10 @@ class Trader:
                 print(f"  entry failed for {describe(r)}: {exc}", file=sys.stderr)
         self.manage(now, session)
         self.track_shadows(now, session)
+        try:
+            self.track_runners(now, session)
+        except Exception as exc:  # noqa: BLE001 — a log, never allowed to stop the loop
+            print(f"  runners: {exc}", file=sys.stderr)
         if hhmm(now) >= HEDGE_TIME and self.state.meta.get("close_session") != session:
             try:
                 self.close_of_day(now, session, self.api.positions())
@@ -2756,6 +2991,52 @@ def shadow_report(state_path: Path = STATE_FILE) -> int:
     return 0
 
 
+def runner_report(state_path: Path = STATE_FILE) -> int:
+    """The runner shadow and the IV/RV tag, from a state.json: every AUTO lot that hit its
+    target, the trend score then, and what keeping RUNNER_FRAC with a trailing stop would have
+    added; then the lots whose IV ran over EVENT_IV_RV x RV20 and whether the capped target
+    would have been reached (the lot's `max_gain`, the best bid seen while held)."""
+    if not state_path.is_file():
+        print(f"no state at {state_path} — scp it: "
+              f"scp pxq-droplet:/opt/sweep-alerts/data/paper_trades/state.json {state_path}")
+        return 1
+    lots = list(json.loads(state_path.read_text()).get("lots", {}).values())
+    pct = lambda v: "" if v is None else f"{v*100:+.1f}%"
+    run = [l for l in lots if l.get("runner")]
+    if not run:
+        print("no runner shadows yet (logged on AUTO target hits since 2026-12-14)")
+    else:
+        print(f"{'lot':20s} {'session':10s} {'score':>5s} {'qual':>4s} {'target':>7s} {'peak':>7s} "
+              f"{'runner':>7s} {'how':5s} {'blend-tgt':>9s}")
+        by = {True: [], False: []}
+        for l in sorted(run, key=lambda l: l.get("signal_ts", "")):
+            rn = l["runner"]
+            tr = rn.get("trend") or {}
+            if rn.get("vs_target") is not None:
+                by[bool(rn.get("qualifies"))].append(rn["vs_target"])
+            print(f"{name_of(l):20s} {l.get('entry_session', ''):10s} {tr.get('score', ''):>5} "
+                  f"{'yes' if rn.get('qualifies') else 'no':>4s} {pct(rn.get('sold_gain')):>7s} "
+                  f"{pct(rn.get('peak')):>7s} {pct(rn.get('gain')):>7s} {rn.get('why', 'open'):5s} "
+                  f"{'' if rn.get('vs_target') is None else format(rn['vs_target'] * 100, '+.2f'):>9s}")
+        for k, v in by.items():
+            if v:
+                print(f"{'qualifying' if k else 'not qualifying'}: {len(v)} closed, keeping "
+                      f"{RUNNER_FRAC:.0%} with a {RUNNER_TRAIL:.0%}-of-peak trail adds "
+                      f"{statistics.mean(v)*100:+.2f} pts a lot on average")
+    ev = [l for l in lots if l.get("iv_rv") is not None]
+    if ev:
+        hot = [l for l in ev if l.get("event_iv")]
+        print(f"\nIV/RV20 on {len(ev)} lots; {len(hot)} at {EVENT_IV_RV:g}x or more")
+        for l in sorted(hot, key=lambda l: l.get("signal_ts", "")):
+            mg = l.get("max_gain")
+            hit = lambda t: "" if mg is None or t is None else ("hit" if mg >= t else "miss")
+            print(f"  {name_of(l):20s} {l.get('entry_session', ''):10s} IV {l['iv_used']*100:.0f}% "
+                  f"RV {l['rv20']*100:.0f}% x{l['iv_rv']:.1f}  target {pct(l.get('target_pct'))} "
+                  f"{hit(l.get('target_pct'))}  capped {pct(l.get('target_rv_pct'))} "
+                  f"{hit(l.get('target_rv_pct'))}  best {pct(mg)}")
+    return 0
+
+
 def tape_report(state_path: Path = STATE_FILE, edge: float = 0.01) -> int:
     """Every lot's tape at the print beside its outcome, from a state.json, and the AUTO
     sleeve in three buckets (with the tape by over `edge`, flat, against) next to the 2026
@@ -2933,7 +3214,7 @@ def vol_report(state_path: Path = STATE_FILE, api: Alpaca | None = None, min_n: 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("command", nargs="?", default="run",
-                   choices=["run", "report", "gaps", "summary", "vol", "exec", "tape", "book", "shadow", "depth"])
+                   choices=["run", "report", "gaps", "summary", "vol", "exec", "tape", "book", "shadow", "depth", "runner"])
     p.add_argument("--session", default=None, help="summary: the session to summarise (default today)")
     p.add_argument("--post", action="store_true",
                    help="summary/book: post it to Slack as well as printing")
@@ -2988,6 +3269,8 @@ def main() -> int:
             return tape_report(Path(a.state))
         if a.command == "shadow":
             return shadow_report(Path(a.state))
+        if a.command == "runner":
+            return runner_report(Path(a.state))
         if a.command == "depth":
             return depth_report(Path(a.state))
         if a.command == "vol":

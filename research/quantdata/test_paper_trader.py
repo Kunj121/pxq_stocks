@@ -3,6 +3,8 @@ fake Alpaca. No network."""
 from __future__ import annotations
 
 import json
+import math
+import statistics
 from datetime import datetime, timedelta, timezone
 
 import pyarrow as pa
@@ -122,6 +124,9 @@ class FakeAlpaca:
 
     def minute_bars(self, ticker, minutes):
         return self.bars
+
+    def daily_bars(self, ticker, sessions=22):
+        return []
 
     def positions(self):
         return {k: dict(v) for k, v in self.pos.items()}
@@ -1918,3 +1923,133 @@ def test_iso_put_past_seven_days_is_not_touched(trader):
     t, api, state = trader
     t.consider(signal(contractType="PUT", direction="BEAR", dte=40.0, tradeType="ISO"), NOW, SESSION)
     assert state.lots[SID]["route"] == "ISO"
+
+
+# -- runner shadow and IV/RV tag (logged, never traded) -----------------------------
+
+def _tbar(minute, c, v=1000.0, o=None):
+    t = datetime(2026, 11, 13, 9, 30, tzinfo=ET) + timedelta(minutes=minute)
+    return {"t": t.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "o": o if o is not None else c, "h": c + 0.05, "l": c - 0.05, "c": c, "v": v}
+
+
+def _daily(n=22, rng=2.0):
+    out, c = [], 100.0
+    for i in range(n):
+        out.append({"t": f"2026-10-{i + 1:02d}T04:00:00Z", "h": c + rng / 2, "l": c - rng / 2, "c": c})
+    return out
+
+
+def test_trend_score_reads_a_clean_up_day():
+    now = datetime(2026, 11, 13, 12, 30, tzinfo=ET)
+    bars = [_tbar(m, 100 + m * 0.02) for m in range(180)]          # steady climb, 100 -> 103.6
+    spy = [_tbar(m, 700 + m * 0.01, o=700.0) for m in range(180)]  # SPY +0.26 %
+    tr = T.trend_score(bars, spy, _daily(), "BULL", now)
+    assert tr["er_ok"] and tr["vwap_ok"] and tr["spy_ok"] and tr["rng_ok"] and tr["score"] == 4
+    down = T.trend_score(bars, spy, _daily(), "BEAR", now)
+    assert down["score"] == 0
+
+
+def test_trend_score_is_causal_and_needs_bars():
+    now = datetime(2026, 11, 13, 9, 35, tzinfo=ET)
+    assert T.trend_score([_tbar(m, 100) for m in range(5)], [], _daily(), "BULL", now) is None
+    now = datetime(2026, 11, 13, 12, 0, tzinfo=ET)
+    late = [_tbar(m, 100 + m * 0.02) for m in range(150)] + [_tbar(200, 50.0)]   # a bar after now
+    assert T.trend_score(late, [], _daily(), "BULL", now)["vwap_gap"] > 0
+
+
+def test_runner_rule():
+    noon = datetime(2026, 11, 13, 12, 0, tzinfo=ET)
+    three = {"score": 3, "vwap_ok": True}
+    assert T.runner_qualifies(three, "NVDA", noon)
+    assert not T.runner_qualifies(three, "TSLA", noon)
+    assert not T.runner_qualifies(three, "NVDA", datetime(2026, 11, 13, 10, 40, tzinfo=ET))
+    assert not T.runner_qualifies({"score": 4, "vwap_ok": True}, "NVDA", noon)
+    assert not T.runner_qualifies({"score": 3, "vwap_ok": False}, "NVDA", noon)
+    assert not T.runner_qualifies(None, "NVDA", noon)
+
+
+def test_realized_vol():
+    assert T.realized_vol([100.0] * 10) is None
+    flat = T.realized_vol([100.0, 101.0] * 15)
+    assert flat == pytest.approx(statistics.stdev(
+        [math.log(101 / 100), math.log(100 / 101)] * 10) * math.sqrt(252), rel=0.05)
+
+
+def test_target_hit_opens_a_runner_and_still_sells_it_all(trader):
+    t, api, state = trader
+    lot = short_call(t, api, state)
+    api.mark(lot["symbol"], 4.50 * (1 + lot["target_pct"] + 0.001))
+    t.manage(NOW + timedelta(minutes=5), SESSION)
+    rn = lot["runner"]
+    assert rn["status"] == "open" and rn["frac"] == T.RUNNER_FRAC
+    assert lot["sell_order"]["qty"] == lot["size"]                 # the live sale is the whole lot
+    assert events(state, "runner_open")
+
+
+def test_runner_trails_out_after_the_live_sale(trader):
+    t, api, state = trader
+    lot = short_call(t, api, state)
+    api.mark(lot["symbol"], 4.50 * (1 + lot["target_pct"] + 0.001))
+    t.manage(NOW + timedelta(minutes=5), SESSION)
+    api.fill(lot["sell_order"]["id"], api.bid)
+    t.manage(NOW + timedelta(minutes=6), SESSION)
+    rn = lot["runner"]
+    assert lot["status"] == "closed" and rn["status"] == "open"
+    peak = rn["sold_gain"] + 0.30
+    api.bid = 4.50 * (1 + peak)                                    # runs 30 pts past the target
+    t.track_runners(NOW + timedelta(minutes=30), SESSION)
+    assert rn["peak"] == pytest.approx(peak, abs=1e-4) and rn["status"] == "open"
+    out = peak * 0.5 - 0.01
+    api.bid = 4.50 * (1 + out)                                     # under half the peak
+    t.track_runners(NOW + timedelta(minutes=60), SESSION)
+    assert rn["status"] == "closed" and rn["why"] == "trail"
+    assert rn["blended"] == pytest.approx(0.75 * rn["sold_gain"] + 0.25 * out, abs=1e-4)
+
+
+def test_runner_closes_at_eod_and_stale_ones_are_lost(trader):
+    t, api, state = trader
+    lot = short_call(t, api, state)
+    lot["runner"] = {"status": "open", "frac": 0.25, "trail": 0.5, "sold_gain": 0.05, "peak": 0.05,
+                     "qualifies": False}
+    lot["status"] = "closed"
+    t.track_runners(datetime(2026, 11, 13, 15, 51, tzinfo=ET), SESSION)
+    assert lot["runner"]["why"] == "eod"
+    lot["runner"].update(status="open")
+    t.track_runners(NOW + timedelta(days=3), "2026-11-16")
+    assert lot["runner"]["why"] == "lost"
+
+
+def test_iv_rv_logged_at_the_fill(trader):
+    t, api, state = trader
+    lot = short_call(t, api, state)                                # IV 135 % on a calm name
+    assert lot["iv_used"] == pytest.approx(1.35) and lot["rv20"] > 0
+    assert lot["event_iv"] is True
+    assert lot["target_rv_pct"] == pytest.approx(lot["target_pct"] * T.RV_CAP * lot["rv20"] / 1.35, rel=1e-3)
+    assert events(state, "iv_rv")
+
+
+def test_a_failing_trend_read_never_blocks_the_sale(trader, monkeypatch):
+    t, api, state = trader
+    lot = short_call(t, api, state)
+    monkeypatch.setattr(api, "minute_bars", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    api.mark(lot["symbol"], 4.50 * (1 + lot["target_pct"] + 0.001))
+    t.manage(NOW + timedelta(minutes=5), SESSION)
+    assert lot["sell_order"] is not None and lot["runner"]["trend"] is None
+
+
+def test_runner_report_reads_the_state(trader, capsys):
+    t, api, state = trader
+    lot = short_call(t, api, state)
+    api.mark(lot["symbol"], 4.50 * (1 + lot["target_pct"] + 0.001))
+    t.manage(NOW + timedelta(minutes=5), SESSION)
+    api.fill(lot["sell_order"]["id"], api.bid)
+    t.manage(NOW + timedelta(minutes=6), SESSION)
+    api.bid = 4.50 * 2.0
+    t.track_runners(NOW + timedelta(minutes=30), SESSION)
+    api.bid = 4.50 * 1.10
+    t.track_runners(NOW + timedelta(minutes=40), SESSION)
+    state.save()
+    assert T.runner_report(state.path) == 0
+    out = capsys.readouterr().out
+    assert "not qualifying: 1 closed" in out and "IV/RV20 on 1 lots; 1 at 1.5x" in out
