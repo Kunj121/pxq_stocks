@@ -2238,7 +2238,7 @@ class Trader:
             print(f"  trend score for {name_of(lot)}: {exc}", file=sys.stderr)
         ok = runner_qualifies(trend, lot["ticker"], now)
         qty = held_of(lot) or int(lot.get("qty") or 0)
-        keep = int(round(qty * RUNNER_FRAC))           # whole contracts: 1-2 lots keep none, 3-6 keep 1
+        keep = int(round(qty * RUNNER_FRAC))           # whole contracts: 1-2 keep none, 3-5 keep 1, 6-10 keep 2
         lot["runner"] = {"status": "open", "frac": RUNNER_FRAC, "trail": RUNNER_TRAIL,
                          "qty": qty, "keep": keep,
                          "sold_gain": round(gain, 5), "peak": round(gain, 5),
