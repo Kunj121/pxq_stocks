@@ -2281,8 +2281,11 @@ class Trader:
                          qualifies=rn["qualifies"])
 
     def track_runners(self, now: datetime, session: str) -> None:
-        """Read the bid for every open runner shadow until it trails out or 15:50. One left
-        over from an earlier session (the trader was down at 15:50) closes as 'lost'."""
+        """Read the bid for every open runner shadow until it trails out or 15:50: one
+        batched quote call a poll however many are open, so the load does not grow with
+        them. One left over from an earlier session (the trader was down at 15:50) closes
+        as 'lost'."""
+        live = []
         for lot in self.state.lots.values():
             rn = lot.get("runner")
             if not rn or rn["status"] != "open":
@@ -2290,15 +2293,20 @@ class Trader:
             if lot.get("entry_session") != session:
                 rn.update(status="closed", why="lost", gain=None, at=now.isoformat(timespec="seconds"))
                 continue
+            live.append(lot)
+        if not live:
+            return
+        try:
+            qs = self.api.quotes(sorted({l["symbol"] for l in live})) or {}
+        except TraderError as exc:
+            print(f"  runners: quotes not read ({exc})", file=sys.stderr)
+            return
+        for lot in live:
+            rn = lot["runner"]
             buys = [f for f in lot.get("fills", []) if f["side"] == "buy"]
             n = sum(f["qty"] for f in buys)
             avg = sum(f["qty"] * f["price"] for f in buys) / n if n else float(lot.get("entry_price") or 0)
-            try:
-                q = self.api.quote(lot["symbol"]) or {}
-            except TraderError as exc:
-                print(f"  runner {name_of(lot)}: {exc}", file=sys.stderr)
-                continue
-            bid = float(q.get("bp") or 0)
+            bid = float((qs.get(lot["symbol"]) or {}).get("bp") or 0)
             if bid <= 0 or avg <= 0:
                 if hhmm(now) >= AUTO_EOD:
                     rn.update(status="closed", why="eod", gain=None, at=now.isoformat(timespec="seconds"))

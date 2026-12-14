@@ -122,6 +122,12 @@ class FakeAlpaca:
     def quote(self, symbol):
         return {"ap": self.ask, "bp": self.bid}
 
+    quote_batches = 0
+
+    def quotes(self, symbols):
+        self.quote_batches += 1
+        return {s: {"ap": self.ask, "bp": self.bid} for s in symbols}
+
     def minute_bars(self, ticker, minutes):
         return self.bars
 
@@ -2057,3 +2063,20 @@ def test_runner_report_reads_the_state(trader, capsys):
     assert T.runner_report(state.path) == 0
     out = capsys.readouterr().out
     assert "not qualifying: 1 closed" in out and "hold the whole lot" in out and "IV/RV20 on 1 lots; 1 at 1.5x" in out
+
+
+def test_runners_share_one_quote_call_a_poll(trader):
+    t, api, state = trader
+    lot = short_call(t, api, state)
+    lot["status"] = "closed"
+    base = {"status": "open", "frac": 0.25, "trail": 0.5, "sold_gain": 0.05, "peak": 0.05, "qualifies": False}
+    lot["runner"] = dict(base)
+    for i in range(5):                                             # five more open runners
+        twin = json.loads(json.dumps(lot))
+        twin["id"], twin["symbol"] = f"x{i}", f"AVGO261123C0036{i}000"
+        state.lots[twin["id"]] = twin
+    api.quote_batches = 0
+    api.bid = 4.50 * 1.06
+    t.track_runners(NOW + timedelta(minutes=30), SESSION)
+    assert api.quote_batches == 1
+    assert all(l["runner"]["peak"] == pytest.approx(0.06, abs=1e-4) for l in state.lots.values())
