@@ -2080,3 +2080,146 @@ def test_runners_share_one_quote_call_a_poll(trader):
     t.track_runners(NOW + timedelta(minutes=30), SESSION)
     assert api.quote_batches == 1
     assert all(l["runner"]["peak"] == pytest.approx(0.06, abs=1e-4) for l in state.lots.values())
+
+
+# -- earnings exit for swings ------------------------------------------------------
+
+def _prev(date):
+    return {"2026-11-16": "2026-11-13", "2026-11-17": "2026-11-16", "2026-11-18": "2026-11-17",
+            "2026-11-13": "2026-11-12"}[date]
+
+
+def test_earnings_exit_pure():
+    now = datetime(2026, 11, 13, 11, 0, tzinfo=ET)
+    pm = T.earnings_exit([["2026-11-17", "pm", True]], now, "2026-11-23", _prev)
+    assert pm["session"] == "2026-11-17" and pm["deadline"] == datetime(2026, 11, 17, 15, 45, tzinfo=ET)
+    am = T.earnings_exit([["2026-11-17", "am", True]], now, "2026-11-23", _prev)
+    assert am["session"] == "2026-11-16"
+    unknown = T.earnings_exit([["2026-11-17", None, False]], now, "2026-11-23", _prev)
+    assert unknown["session"] == "2026-11-16" and "unconfirmed" in T.earnings_words(unknown)
+    assert T.earnings_exit([["2026-11-30", "pm", True]], now, "2026-11-23", _prev) is None   # after expiry
+    assert T.earnings_exit(None, now, "2026-11-23", _prev) is None
+    # this morning's report is already out: the next one counts
+    out = T.earnings_exit([["2026-11-13", "am", True], ["2026-11-18", "am", True]], now, "2026-11-23", _prev)
+    assert out["date"] == "2026-11-18" and out["session"] == "2026-11-17"
+    # a report after today's close is still ahead
+    tonight = T.earnings_exit([["2026-11-13", "pm", True]], now, "2026-11-23", _prev)
+    assert tonight["session"] == "2026-11-13"
+
+
+def _iso(t, api, state, cal):
+    t.cal = {"asof": "2026-11-13T00:00:00Z", "window": ["2026-11-13", "2027-01-13"], "reports": cal}
+    return opened(t, api, state, tradeType="ISO")
+
+
+def test_swing_sells_at_15_45_on_an_after_close_report_day(trader):
+    t, api, state = trader
+    lot = _iso(t, api, state, {"AVGO": [["2026-11-17", "pm", True]]})
+    t.manage(datetime(2026, 11, 16, 15, 50, tzinfo=ET), "2026-11-16")
+    t.manage(datetime(2026, 11, 17, 15, 44, tzinfo=ET), "2026-11-17")
+    assert lot["sell_order"] is None
+    t.manage(datetime(2026, 11, 17, 15, 45, tzinfo=ET), "2026-11-17")
+    so = lot["sell_order"]
+    assert so["qty"] == lot["qty"] and "earnings 2026-11-17 after the close: out before the report" in so["why"]
+
+
+def test_swing_sells_the_session_before_a_before_open_report(trader):
+    t, api, state = trader
+    lot = _iso(t, api, state, {"AVGO": [["2026-11-17", "am", True]]})
+    t.manage(datetime(2026, 11, 16, 15, 45, tzinfo=ET), "2026-11-16")
+    assert "before the open" in lot["sell_order"]["why"]
+
+
+def test_swing_left_late_still_sells_before_the_report(trader):
+    t, api, state = trader                                       # trader was down at 15:45
+    lot = _iso(t, api, state, {"AVGO": [["2026-11-17", "pm", True]]})
+    t.manage(datetime(2026, 11, 17, 15, 55, tzinfo=ET), "2026-11-17")
+    assert "earnings" in lot["sell_order"]["why"]
+
+
+def test_swing_without_a_report_before_expiry_is_untouched(trader):
+    t, api, state = trader
+    lot = _iso(t, api, state, {"AVGO": [["2026-11-30", "am", True]], "NVDA": [["2026-11-16", "am", True]]})
+    t.manage(datetime(2026, 11, 16, 15, 50, tzinfo=ET), "2026-11-16")
+    assert lot["sell_order"] is None
+
+
+def test_auto_lots_ignore_the_calendar(trader):
+    t, api, state = trader
+    t.cal = {"asof": "2026-11-13T00:00:00Z", "reports": {"AVGO": [["2026-11-13", "pm", True]]}}
+    lot = opened(t, api, state)
+    assert lot["route"] == "AUTO"
+    t.manage(datetime(2026, 11, 13, 15, 46, tzinfo=ET), SESSION)
+    assert lot["sell_order"] is None
+
+
+def test_iso_print_skipped_when_its_exit_is_today(trader):
+    t, api, state = trader
+    t.cal = {"asof": "2026-11-13T00:00:00Z", "reports": {"AVGO": [["2026-11-13", "pm", True]]}}
+    t.consider(signal(tradeType="ISO"), NOW, SESSION)
+    assert not api.orders and "earnings 2026-11-13 after the close" in last_skip(state)
+
+
+def test_iso_print_taken_when_the_exit_is_another_day(trader):
+    t, api, state = trader
+    t.cal = {"asof": "2026-11-13T00:00:00Z", "reports": {"AVGO": [["2026-11-17", "pm", True]]}}
+    t.consider(signal(tradeType="ISO"), NOW, SESSION)
+    assert len(api.orders) == 1
+
+
+def test_big_print_with_a_report_today_trades_as_the_day_trade(trader):
+    t, api, state = trader
+    api.adv = 180_000_000.0
+    t.cal = {"asof": "2026-11-13T00:00:00Z", "reports": {"AVGO": [["2026-11-16", "am", True]]}}
+    lot = opened(t, api, state, premium=1_250_000.0, dte=59.3, expirationDate="2027-01-15")
+    assert lot["route"] == "AUTO" and lot["big"] is False and events(state, "big_earnings")
+
+
+def test_calendar_local_copy_stale_warning_and_swing_list(trader):
+    t, api, state = trader
+    lot = _iso(t, api, state, {"AVGO": [["2026-11-17", "pm", True]]})
+    t.cal["asof"] = "2026-10-01T00:00:00Z"
+    (state.path.parent / "earnings_calendar.json").write_text(json.dumps(t.cal))
+    t.cal = None
+    t.said.clear()
+    t.refresh_calendar(NOW, SESSION)
+    assert t.cal is not None
+    assert any("days old" in s for s in t.said)
+    assert any("AVGO 365C 11-23: earnings 2026-11-17 after the close → sell 2026-11-17 15:45" in s for s in t.said)
+    n = len(t.said)
+    t._cal_at = None
+    t.refresh_calendar(NOW + timedelta(hours=7), SESSION)          # once a session
+    assert len(t.said) == n
+
+
+def test_calendar_download_saves_a_copy_and_failure_falls_back(trader, monkeypatch):
+    t, api, state = trader
+    doc = {"asof": "2026-11-12T00:00:00Z", "window": ["2026-11-12", "2027-01-12"],
+           "reports": {"AVGO": [["2026-11-17", "pm", True]]}}
+
+    class R:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return doc
+    t.earnings_url = "https://example.invalid/cal.json"
+    monkeypatch.setattr(T.requests, "get", lambda *a, **k: R())
+    t.refresh_calendar(NOW, SESSION)
+    assert t.cal == doc and json.loads((state.path.parent / "earnings_calendar.json").read_text()) == doc
+    t.cal, t._cal_at = None, None
+
+    def boom(*a, **k):
+        raise T.requests.ConnectionError("down")
+    monkeypatch.setattr(T.requests, "get", boom)
+    t.refresh_calendar(NOW + timedelta(days=1), "2026-11-16")
+    assert t.cal == doc                                            # the copy beside the state
+
+
+def test_no_calendar_changes_nothing(trader):
+    t, api, state = trader
+    lot = opened(t, api, state, tradeType="ISO")
+    t.refresh_calendar(NOW, SESSION)                               # no url, no copy
+    assert t.cal is None and not any("calendar" in s for s in t.said)
+    t.manage(datetime(2026, 11, 16, 15, 50, tzinfo=ET), "2026-11-16")
+    assert lot["sell_order"] is None

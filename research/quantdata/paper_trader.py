@@ -106,6 +106,12 @@ ISO
     trim   at +20 % sell half; at +40 % sell half of what is left; hold the
            rest to expiry (sold at EXPIRY_EXIT_TIME on expiry day).
     give   once trimmed, if the gain falls back under +10 %, sell the rest.
+    earn   sell the whole lot at EARNINGS_EXIT_TIME (15:45) on the last session before an
+           earnings report that falls on or before expiry: the day before a before-open
+           report, the day of an after-close one; an unknown hour counts as before the open.
+           A new ISO print whose exit would be today is skipped; a big AUTO print in that
+           spot trades as the AUTO day trade instead (2026-12-14). Calendar: see
+           `earnings_calendar.py`.
     add    at ADD_TIME each session, if the position is down ADD_DRAWDOWN or
            worse, buy the original size again — once a session, at most
            MAX_ADDS times.
@@ -382,6 +388,17 @@ TREND_VWAP_LAG = 30           # minutes: VWAP slope is now against this long ago
 # before expiry) overstates the intraday move the sigma target assumes. The droplet has no
 # earnings feed, so the tag is IV / RV20 and the would-be target uses min(IV, RV_CAP x RV20).
 RV_CAP = 1.2
+# Earnings exit (2026-12-14: "sell before earnings come out ... morning earnings sell day
+# before, afternoon earnings sell before the close"). Swings (ISO and big holds) leave at
+# EARNINGS_EXIT_TIME on the last session before a report that falls on or before expiry:
+# the session before a before-open (or unknown-hour) report, the report day for an after-
+# close one. The calendar is earnings_calendar.json, refreshed weekly from Robinhood and
+# committed; the trader downloads it from GitHub and keeps a copy beside its state.
+EARNINGS_URL = ("https://raw.githubusercontent.com/Kunj121/pxq_stocks/research/paper-replications/"
+                "research/quantdata/earnings_calendar.json")
+EARNINGS_EXIT_TIME = "15:45"
+EARNINGS_REFRESH_H = 6        # re-download at most this often
+EARNINGS_STALE_DAYS = 10      # older than this: post a warning (once a session) and keep going
 EVENT_IV_RV = 1.5             # IV at least this multiple of RV20 is tagged `event_iv`
 
 # -- exposure and hedge ------------------------------------------------------
@@ -642,6 +659,34 @@ def realized_vol(closes: list[float], n: int = 20) -> float | None:
         return None
     r = [math.log(c[i] / c[i - 1]) for i in range(len(c) - n, len(c))]
     return statistics.stdev(r) * math.sqrt(252) if len(r) > 1 else None
+
+
+def earnings_exit(reports: list | None, now: datetime, expiry: str, prev_session) -> dict | None:
+    """The next report a swing must leave before, or None. `reports` is the ticker's
+    [[date, timing, verified], ...] from the calendar; `prev_session(date)` gives the
+    trading session before `date`. A report already out (its hour has passed) is skipped,
+    and so is one after expiry (the expiry-day exit comes first). Unknown hour reads as
+    before the open: the earlier exit."""
+    et = now.astimezone(ET)
+    for date, timing, verified in sorted(reports or []):
+        if date > expiry:
+            break
+        y, m, d = (int(x) for x in date.split("-"))
+        pm = timing == "pm"
+        report_at = datetime(y, m, d, 16 if pm else 9, 0 if pm else 30, tzinfo=ET)
+        if report_at <= et:
+            continue
+        sess = date if pm else prev_session(date)
+        h, mi = (int(x) for x in EARNINGS_EXIT_TIME.split(":"))
+        ys, ms, ds = (int(x) for x in sess.split("-"))
+        return {"date": date, "timing": timing, "verified": bool(verified), "session": sess,
+                "deadline": datetime(ys, ms, ds, h, mi, tzinfo=ET), "report_at": report_at}
+    return None
+
+
+def earnings_words(ex: dict) -> str:
+    when = {"am": "before the open", "pm": "after the close"}.get(ex.get("timing"), "hour unknown")
+    return f"earnings {ex['date']} {when}" + ("" if ex.get("verified") else " (unconfirmed)")
 
 
 def load_betas(path: Path = BETAS_FILE) -> dict[str, tuple[float, datetime | None]]:
@@ -1069,8 +1114,14 @@ class Trader:
                  auto_frac: float | None = AUTO_KELLY_FRAC, spread_max: float = SPREAD_MAX,
                  mid_min: float = MID_LIMIT_MIN, listener=None,
                  auto_call_frac: float | None = AUTO_CALL_KELLY_FRAC,
-                 exit_users: set[str] | None = None, book: BookRecorder | None = None) -> None:
+                 exit_users: set[str] | None = None, book: BookRecorder | None = None,
+                 earnings_url: str | None = None) -> None:
         self.api, self.state = api, state
+        # earnings calendar: downloaded from earnings_url (None: only the local copy is read)
+        self.earnings_url = earnings_url
+        self.cal: dict | None = None
+        self._cal_at: datetime | None = None
+        self._prev: dict[str, str] = {}
         self.book = book            # top-of-book recorder around entries; None records nothing
         # listener: an ActionListener whose drain() yields the channel's button presses;
         # None means the lines post without buttons. exit_users: who may press Exit (all, if empty)
@@ -1380,6 +1431,14 @@ class Trader:
                and dte is not None and dte > self.big_dte)
         if big:
             route = "ISO"
+        if route == "ISO":
+            ex = self.earnings_for(r["ticker"], now, r["expirationDate"][:10])
+            if ex is not None and ex["session"] <= session:
+                why = f"{earnings_words(ex)}: a swing would have to sell by {EARNINGS_EXIT_TIME} today"
+                if not big:
+                    return self.skip(r, f"ISO print, {why}")
+                big, route = False, "AUTO"      # a big print still trades, as the day trade it is
+                self.state.event("big_earnings", id=sid, ticker=r["ticker"], why=why)
         if route == "AUTO" and r["contractType"] == "PUT" and dte is not None and dte > AUTO_PUT_DTE_MAX:
             return self.skip(r, f"AUTO put {dte:.1f} dte, over {AUTO_PUT_DTE_MAX} (AUTO puts trade 0-{AUTO_PUT_DTE_MAX} dte only)")
         window_h = (self.long_window if (route == "AUTO" and dte is not None and dte > self.long_dte)
@@ -2090,6 +2149,10 @@ class Trader:
         if session >= lot["expiry"] and clock >= EXPIRY_EXIT_TIME:
             return self.sell(lot, qty, "expiry day", now)
         if lot["route"] == "ISO":
+            ex = self.earnings_for(lot["ticker"], now, lot["expiry"])
+            if ex is not None and now >= ex["deadline"]:
+                return self.sell(lot, qty, f"{earnings_words(ex)}: out before the report", now)
+        if lot["route"] == "ISO":
             self._iso(lot, qty, gain, now, session, clock)
         else:
             self._auto(lot, qty, gain, now, clock)
@@ -2190,6 +2253,98 @@ class Trader:
                     sh.update(status="closed", why="eod", gain=None, at=now.isoformat(timespec="seconds"))
                 continue
             self._shadow(lot, bid / avg - 1, now)
+
+    # -- earnings calendar ---------------------------------------------------
+    def _cal_path(self) -> Path:
+        return self.state.path.parent / "earnings_calendar.json"
+
+    def refresh_calendar(self, now: datetime, session: str) -> None:
+        """Download the calendar at most every EARNINGS_REFRESH_H hours; on failure keep the
+        copy in hand or the one beside the state. A stale or missing calendar is posted
+        once a session and changes nothing: swings then trade on the other rules alone."""
+        if self._cal_at is not None and now - self._cal_at < timedelta(hours=EARNINGS_REFRESH_H):
+            return
+        self._cal_at = now
+        if self.earnings_url:
+            try:
+                r = requests.get(self.earnings_url, timeout=10)
+                r.raise_for_status()
+                doc = r.json()
+                if isinstance(doc.get("reports"), dict) and doc.get("asof"):
+                    self.cal = doc
+                    tmp = self._cal_path().with_suffix(".tmp")
+                    tmp.write_text(json.dumps(doc, separators=(",", ":")))
+                    tmp.replace(self._cal_path())
+            except Exception as exc:  # noqa: BLE001
+                print(f"  earnings calendar: download failed ({str(exc)[:120]})", file=sys.stderr)
+        if self.cal is None and self._cal_path().is_file():
+            try:
+                self.cal = json.loads(self._cal_path().read_text())
+            except Exception as exc:  # noqa: BLE001
+                print(f"  earnings calendar: local copy unreadable ({exc})", file=sys.stderr)
+        self._cal_note(now, session)
+
+    def _cal_note(self, now: datetime, session: str) -> None:
+        """Once a session: warn on a stale or missing calendar, and list the open swings
+        with a report before expiry and when each will be sold."""
+        if self.state.meta.get("cal_note") == session:
+            return
+        self.state.meta["cal_note"] = session
+        if self.cal is None:
+            if self.earnings_url:
+                self.say("⚠️ paper · earnings calendar missing: swings are not being cut before reports")
+            return
+        try:
+            asof = datetime.fromisoformat(str(self.cal["asof"]).replace("Z", "+00:00"))
+            age = (now - asof).total_seconds() / 86400
+        except (KeyError, ValueError, TypeError):
+            age = None
+        if age is None or age > EARNINGS_STALE_DAYS:
+            self.say(f"⚠️ paper · earnings calendar is {'of unknown age' if age is None else f'{age:.0f} days old'}"
+                     f" (window to {self.cal.get('window', ['', '?'])[-1]}): swings still cut on what it has; "
+                     f"the weekly refresh may have failed")
+        lines = []
+        for lot in self.state.live_lots():
+            if lot.get("route") != "ISO":
+                continue
+            ex = self.earnings_for(lot["ticker"], now, lot["expiry"])
+            if ex is not None:
+                lines.append(f"{name_of(lot)}: {earnings_words(ex)} → sell {ex['session']} {EARNINGS_EXIT_TIME}")
+        self.state.event("earnings_calendar", asof=self.cal.get("asof"), window=self.cal.get("window"),
+                         swings_with_reports=lines)
+        if lines:
+            self.say("📅 paper · swings with a report before expiry:\n" + "\n".join(lines))
+
+    def _prev_session(self, date: str) -> str:
+        """The trading session before `date`, from Alpaca's calendar; weekdays if it fails."""
+        if date not in self._prev:
+            prev = None
+            try:
+                d = datetime.fromisoformat(date)
+                got = self.api.sessions((d - timedelta(days=10)).strftime("%Y-%m-%d"),
+                                        (d - timedelta(days=1)).strftime("%Y-%m-%d"))
+                got = [x for x in got if x < date]
+                prev = got[-1] if got else None
+            except Exception as exc:  # noqa: BLE001
+                print(f"  calendar before {date}: {exc}", file=sys.stderr)
+            if prev is None:
+                d = datetime.fromisoformat(date) - timedelta(days=1)
+                while d.weekday() >= 5:
+                    d -= timedelta(days=1)
+                prev = d.strftime("%Y-%m-%d")
+            self._prev[date] = prev
+        return self._prev[date]
+
+    def earnings_for(self, ticker: str, now: datetime, expiry: str) -> dict | None:
+        """The next report a swing in `ticker` expiring `expiry` must leave before, or None
+        (no calendar, ticker not in it, or nothing before expiry)."""
+        if not self.cal:
+            return None
+        try:
+            return earnings_exit(self.cal["reports"].get(ticker.upper()), now, expiry, self._prev_session)
+        except Exception as exc:  # noqa: BLE001 — a bad row must not stop the loop
+            print(f"  earnings for {ticker}: {exc}", file=sys.stderr)
+            return None
 
     def _prior_daily(self, ticker: str, session: str) -> list[dict]:
         key = (ticker, session)
@@ -2525,6 +2680,10 @@ class Trader:
         now = now or datetime.now(ET)
         session = now.strftime("%Y-%m-%d")
         try:
+            self.refresh_calendar(now, session)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  earnings calendar: {exc}", file=sys.stderr)
+        try:
             rows = read_ledger(session, self.alert_dir)
         except Exception as exc:  # noqa: BLE001 — half-written parquet, try next poll
             print(f"  ledger unreadable, retrying: {str(exc)[:100]}", file=sys.stderr)
@@ -2604,7 +2763,8 @@ def run(interval: int = 15, once: bool = False, dry_run: bool = False, slack: bo
                     hedge_floor=hedge_floor, betas=betas, gap_full=gap_full, gap_wait=gap_wait,
                     big_bp=big_bp, big_dte=big_dte, long_dte=long_dte, long_window=long_window, z=z,
                     auto_frac=auto_frac, auto_call_frac=auto_call_frac, spread_max=spread_max,
-                    mid_min=mid_min, listener=listener, exit_users=exit_users)
+                    mid_min=mid_min, listener=listener, exit_users=exit_users,
+                    earnings_url=EARNINGS_URL)
     print(f"gap: full stake within {gap_full*100:g}%, wait beyond {gap_wait*100:g}% of the sweep's fill")
     af = kelly_frac if auto_frac is None else auto_frac
     cf = af if auto_frac is None or auto_call_frac is None else auto_call_frac
