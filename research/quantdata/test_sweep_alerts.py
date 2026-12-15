@@ -879,3 +879,266 @@ def test_only_single_leg_swept_prints_get_a_hedge_quantity(betas, kind, sized):
     assert ("/MES" in text and "not sized" not in text) is sized
     if not sized:
         assert f"not sized — {kind}" in text
+
+
+# -- Slack threading: each alert's message ts goes in the ledger ----------------
+# The paper trader replies under the alert it is acting on, so the alerter has to
+# keep the `ts` Slack returned for every alert. These pin that down end to end.
+
+class TokenPoster:
+    """Answers like Slack.post on the bot-token path."""
+
+    def __init__(self, channel="C0C43B7KDEH", fail_on=(), reply=None):
+        self._token, self.channel, self.webhook = "xoxb-test", channel, None
+        self.calls, self.fail_on, self.reply, self.n = [], set(fail_on), reply, 0
+
+    def post(self, text, channel=None, thread_ts=None, blocks=None):
+        self.n += 1
+        self.calls.append({"text": text, "channel": channel, "thread_ts": thread_ts})
+        if self.n in self.fail_on:
+            raise RuntimeError("slack is down")
+        if self.reply is not None:
+            return self.reply
+        return {"ok": True, "channel": "C0C43B7KDEH", "ts": f"1765800000.00{self.n:04d}"}
+
+
+class WebhookPoster:
+    """Answers like Slack.post on the webhook path: no ts, no channel."""
+
+    def __init__(self):
+        self._token, self.channel, self.webhook, self.calls = None, None, "https://hooks", []
+
+    def post(self, text, channel=None, thread_ts=None, blocks=None):
+        if channel or thread_ts:
+            raise AssertionError("a webhook-only poster must not be given a channel")
+        self.calls.append(text)
+        return {"ok": True, "via": "webhook"}
+
+
+def test_post_alert_names_the_channel_on_the_token_path_and_returns_the_ts():
+    p = TokenPoster()
+    assert A.post_alert(p, "hi") == ("C0C43B7KDEH", "1765800000.000001")
+    assert p.calls[0]["channel"] == "C0C43B7KDEH" and p.calls[0]["thread_ts"] is None
+
+
+def test_post_alert_webhook_only_posts_and_has_no_thread():
+    p = WebhookPoster()
+    assert A.post_alert(p, "hi") == (None, None)
+    assert p.calls == ["hi"]
+
+
+def test_post_alert_token_without_a_channel_leaves_routing_to_slack():
+    p = TokenPoster(channel=None)
+    A.post_alert(p, "hi")
+    assert p.calls[0]["channel"] is None
+
+
+@pytest.mark.parametrize("reply", [None, "ok", {"ok": True}, {"ok": True, "ts": 1765800000.1},
+                                   {"ok": True, "ts": ""}, {"ok": True, "ts": "  "},
+                                   {"ok": True, "channel": "C1"}])
+def test_post_alert_ignores_replies_without_a_usable_ts(reply):
+    p = TokenPoster(reply=reply if reply is not None else 0)
+    assert A.post_alert(p, "hi") == (None, None)
+
+
+def test_post_alert_keeps_a_ts_even_without_a_channel():
+    p = TokenPoster(reply={"ok": True, "ts": "1765800000.000100"})
+    assert A.post_alert(p, "hi") == (None, "1765800000.000100")
+
+
+def test_post_alert_raises_what_the_poster_raises():
+    with pytest.raises(RuntimeError):
+        A.post_alert(TokenPoster(fail_on={1}), "hi")
+
+
+def _real_slack(monkeypatch, token, webhook, channel="C0C43B7KDEH"):
+    """The real execution.slack.Slack, with its two transports recorded."""
+    from execution.slack import Slack
+    for var in ("SLACK_BOT_TOKEN", "SLACK_WEBHOOK_URL", "SLACK_CHANNEL"):
+        monkeypatch.delenv(var, raising=False)
+    s = Slack(token=token, webhook=webhook, channel=channel)
+    sent = []
+
+    def api(method, payload, form=False):
+        sent.append(("api", method, payload))
+        return {"ok": True, "channel": "C0C43B7KDEH", "ts": "1765800000.123456"}
+
+    def hook(text, blocks=None):
+        sent.append(("webhook", text))
+        return {"ok": True, "via": "webhook"}
+
+    monkeypatch.setattr(s, "_api", api)
+    monkeypatch.setattr(s, "_post_webhook", hook)
+    return s, sent
+
+
+def test_post_alert_with_the_real_slack_class_token_only(monkeypatch):
+    s, sent = _real_slack(monkeypatch, "xoxb-t", None)
+    assert A.post_alert(s, "hi") == ("C0C43B7KDEH", "1765800000.123456")
+    assert sent[0][:2] == ("api", "chat.postMessage")
+    assert "thread_ts" not in sent[0][2]
+
+
+def test_post_alert_with_the_real_slack_class_token_and_webhook_uses_the_token(monkeypatch):
+    # A webhook post would return no ts, and nothing could thread under the alert.
+    s, sent = _real_slack(monkeypatch, "xoxb-t", "https://hooks.slack.com/x")
+    assert A.post_alert(s, "hi") == ("C0C43B7KDEH", "1765800000.123456")
+    assert [k for k, *_ in sent] == ["api"]
+
+
+def test_post_alert_with_the_real_slack_class_webhook_only(monkeypatch):
+    s, sent = _real_slack(monkeypatch, None, "https://hooks.slack.com/x", channel=None)
+    assert A.post_alert(s, "hi") == (None, None)
+    assert sent == [("webhook", "hi")]
+
+
+def _fresh(n=3, index=None):
+    rows = [print_row(id=f"p{i}", strikePrice=180.0 + i) for i in range(n)]
+    out = A.screen(flow(*rows))
+    if index is not None:
+        out.index = index
+    return out
+
+
+def test_post_alerts_fills_the_slack_columns_row_by_row():
+    p = TokenPoster()
+    out = A.post_alerts(p, _fresh(3))
+    assert out["slack_ts"].tolist() == ["1765800000.000001", "1765800000.000002",
+                                        "1765800000.000003"]
+    assert out["slack_channel"].tolist() == ["C0C43B7KDEH"] * 3
+    assert out["id"].tolist() == ["p0", "p1", "p2"]
+    assert len(p.calls) == 3
+
+
+def test_post_alerts_one_failure_does_not_stop_the_rest(capsys):
+    out = A.post_alerts(TokenPoster(fail_on={2}), _fresh(3))
+    assert out["slack_ts"].tolist() == ["1765800000.000001", None, "1765800000.000003"]
+    assert out["slack_channel"].tolist() == ["C0C43B7KDEH", None, "C0C43B7KDEH"]
+    assert "slack: not sent" in capsys.readouterr().err
+
+
+def test_post_alerts_without_a_poster_still_prints_and_records_nothing(capsys):
+    out = A.post_alerts(None, _fresh(2))
+    assert out["slack_ts"].tolist() == [None, None]
+    assert out["slack_channel"].tolist() == [None, None]
+    assert capsys.readouterr().out.count("NVDA") >= 2
+
+
+def test_post_alerts_keeps_rows_aligned_on_an_unusual_index():
+    out = A.post_alerts(TokenPoster(), _fresh(3, index=[7, 2, 40]))
+    assert out.loc[7, "id"] == "p0" and out.loc[7, "slack_ts"] == "1765800000.000001"
+    assert out.loc[40, "id"] == "p2" and out.loc[40, "slack_ts"] == "1765800000.000003"
+
+
+def test_post_alerts_does_not_mutate_its_input():
+    fresh = _fresh(2)
+    A.post_alerts(TokenPoster(), fresh)
+    assert "slack_ts" not in fresh.columns
+
+
+def test_post_alerts_on_an_empty_frame():
+    out = A.post_alerts(TokenPoster(), _fresh(1).iloc[0:0])
+    assert len(out) == 0 and "slack_ts" in out.columns
+
+
+def test_ledger_keeps_the_slack_columns(tmp_path, monkeypatch):
+    monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
+    A.append_ledger("2026-12-15", A.post_alerts(TokenPoster(), _fresh(2)))
+    led = A.load_ledger("2026-12-15")
+    assert led["slack_ts"].tolist() == ["1765800000.000001", "1765800000.000002"]
+    assert led["slack_channel"].tolist() == ["C0C43B7KDEH"] * 2
+
+
+def test_ledger_mixes_old_rows_without_slack_columns_and_new_rows(tmp_path, monkeypatch):
+    # A ledger written before this change (or a cold-start backlog) has no ts columns;
+    # the rows appended after it do. Both must survive, and the ts must stay a string.
+    monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
+    old = _fresh(1)
+    A.append_ledger("2026-12-15", old)
+    new = A.post_alerts(TokenPoster(), A.screen(flow(print_row(id="q1"))))
+    A.append_ledger("2026-12-15", new)
+    A.append_ledger("2026-12-15", A.post_alerts(None, A.screen(flow(print_row(id="q2")))))
+    led = A.load_ledger("2026-12-15")
+    assert led["id"].tolist() == ["p0", "q1", "q2"]
+    ts = dict(zip(led["id"], led["slack_ts"]))
+    assert pd.isna(ts["p0"]) and pd.isna(ts["q2"])
+    assert ts["q1"] == "1765800000.000001" and isinstance(ts["q1"], str)
+
+
+def test_ledger_all_none_slack_columns_round_trip(tmp_path, monkeypatch):
+    monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
+    A.append_ledger("2026-12-15", A.post_alerts(None, _fresh(1)))
+    A.append_ledger("2026-12-15", A.post_alerts(TokenPoster(), A.screen(flow(print_row(id="q1")))))
+    led = A.load_ledger("2026-12-15")
+    assert led["slack_ts"].tolist()[1] == "1765800000.000001"
+
+
+def test_slack_ts_precision_survives_parquet(tmp_path, monkeypatch):
+    # 16 significant digits: a float would round the last ones away.
+    monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
+    fresh = _fresh(1)
+    out = A.post_alerts(TokenPoster(reply={"ok": True, "channel": "C1", "ts": "1765812345.987654"}), fresh)
+    A.append_ledger("2026-12-15", out)
+    assert A.load_ledger("2026-12-15")["slack_ts"].iloc[0] == "1765812345.987654"
+
+
+def _run_once(monkeypatch, tmp_path, poster, fresh):
+    import execution.slack as S
+    monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
+    monkeypatch.setattr(S, "Slack", lambda *a, **k: poster)
+    monkeypatch.setattr(A, "market_is_open", lambda now=None: True)
+    calls = []
+
+    def poll(session, seen, *a, **k):
+        calls.append(set(seen))
+        return fresh[~fresh["id"].astype(str).isin(seen)]
+
+    monkeypatch.setattr(A, "poll", poll)
+    rc = A.run(once=True, backfill=True, lookback=0)
+    return rc, calls
+
+
+def test_run_writes_each_alerts_ts_into_the_ledger(tmp_path, monkeypatch):
+    poster = TokenPoster()
+    rc, _ = _run_once(monkeypatch, tmp_path, poster, _fresh(2))
+    assert rc == 0
+    led = A.load_ledger(A.session_today())
+    assert led["id"].tolist() == ["p0", "p1"]
+    assert led["slack_ts"].tolist() == ["1765800000.000001", "1765800000.000002"]
+    assert [c["channel"] for c in poster.calls] == ["C0C43B7KDEH"] * 2
+
+
+def test_run_survives_slack_failures_and_still_writes_the_ledger(tmp_path, monkeypatch):
+    rc, _ = _run_once(monkeypatch, tmp_path, TokenPoster(fail_on={1, 2}), _fresh(2))
+    assert rc == 0
+    led = A.load_ledger(A.session_today())
+    assert led["id"].tolist() == ["p0", "p1"]
+    assert led["slack_ts"].isna().all()
+
+
+def test_run_does_not_repost_what_the_ledger_already_has(tmp_path, monkeypatch):
+    poster = TokenPoster()
+    _run_once(monkeypatch, tmp_path, poster, _fresh(2))
+    rc, calls = _run_once(monkeypatch, tmp_path, poster, _fresh(2))
+    assert rc == 0 and calls[-1] == {"p0", "p1"}
+    assert len(poster.calls) == 2
+    assert len(A.load_ledger(A.session_today())) == 2
+
+
+def test_run_webhook_only_still_alerts(tmp_path, monkeypatch):
+    poster = WebhookPoster()
+    rc, _ = _run_once(monkeypatch, tmp_path, poster, _fresh(1))
+    assert rc == 0 and len(poster.calls) == 1
+    assert A.load_ledger(A.session_today())["slack_ts"].isna().all()
+
+
+def test_trader_reads_the_ts_the_alerter_wrote(tmp_path, monkeypatch):
+    """The two processes meet only in this file: what the alerter writes must be
+    what the trader threads under."""
+    P = pytest.importorskip("paper_trader")
+    monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
+    A.append_ledger("2026-12-15", A.screen(flow(print_row(id="old"))))     # pre-change row
+    A.append_ledger("2026-12-15", A.post_alerts(TokenPoster(), A.screen(flow(print_row(id="new")))))
+    rows = {r["id"]: r for r in P.read_ledger("2026-12-15", tmp_path)}
+    assert P.thread_of(rows["new"]) == {"channel": "C0C43B7KDEH", "ts": "1765800000.000001"}
+    assert P.thread_of(rows["old"]) is None

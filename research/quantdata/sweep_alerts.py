@@ -159,7 +159,8 @@ LEDGER_COLUMNS = ["id", "ts", "ticker", "contractType", "strikePrice",
                   "stockPrice", "size", "volume", "openInterest", "vol_oi",
                   "isOpeningPosition", "sector",
                   "prior_n", "same_dir_n", "opp_dir_n", "conviction", "aligned",
-                  "near_strike_n", "same_expiry_n", "lookback_sessions"]
+                  "near_strike_n", "same_expiry_n", "lookback_sessions",
+                  "slack_channel", "slack_ts"]
 
 #: What a CALL print must have done, to alert. Puts are never constrained by
 #: this: a put's meaning is already carried by its side crossed with its type,
@@ -227,6 +228,52 @@ def load_ledger(session: str) -> pd.DataFrame:
     if path.is_file():
         return pd.read_parquet(path)
     return pd.DataFrame(columns=LEDGER_COLUMNS)
+
+
+def post_alert(poster, text: str) -> tuple[str | None, str | None]:
+    """Post one alert. Returns the (channel, ts) of the Slack message, which the
+    paper trader threads its replies under, or (None, None) when there is none.
+
+    With a bot token the channel is named explicitly: that sends the post down
+    `chat.postMessage`, which returns the ts, even where a webhook is also
+    configured (a webhook post returns no ts). Webhook-only keeps the webhook.
+    Raises whatever the poster raises; the caller decides what a failure costs.
+    """
+    kw = {}
+    if getattr(poster, "_token", None) and getattr(poster, "channel", None):
+        kw["channel"] = poster.channel
+    resp = poster.post(text, **kw)
+    if not isinstance(resp, dict):
+        return None, None
+    ts, channel = resp.get("ts"), resp.get("channel")
+    ts = ts.strip() if isinstance(ts, str) and ts.strip() else None
+    channel = channel.strip() if isinstance(channel, str) and channel.strip() else None
+    return (channel, ts) if ts else (None, None)
+
+
+def post_alerts(poster, fresh: pd.DataFrame, spx: float | None = None,
+                hedge_budget: float | None = None) -> pd.DataFrame:
+    """Print and post every fresh alert; return `fresh` with `slack_channel` and
+    `slack_ts` filled in (None where nothing was posted). A posting failure is
+    printed and never raised: the print is the fallback record, and losing the
+    watcher to Slack would lose every later alert too."""
+    channels: list[str | None] = []
+    stamps: list[str | None] = []
+    for row in fresh.itertuples():
+        text = format_alert(row, spx, hedge_budget)
+        print(f"\n{text}\n")
+        channel = ts = None
+        if poster:
+            try:
+                channel, ts = post_alert(poster, text)
+            except Exception as exc:  # noqa: BLE001
+                print(f"  slack: not sent ({exc})", file=sys.stderr)
+        channels.append(channel)
+        stamps.append(ts)
+    out = fresh.copy()
+    out["slack_channel"] = pd.Series(channels, index=fresh.index, dtype=object)
+    out["slack_ts"] = pd.Series(stamps, index=fresh.index, dtype=object)
+    return out
 
 
 def append_ledger(session: str, rows: pd.DataFrame) -> None:
@@ -875,18 +922,11 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
                 # cost of a second call is worth.
                 spx = spx_level(session) if (hedge_budget is not None
                                              and len(fresh)) else None
-                for row in fresh.itertuples():
-                    text = format_alert(row, spx, hedge_budget)
-                    print(f"\n{text}\n")
-                    if poster:
-                        try:
-                            poster.post(text)
-                        except Exception as exc:  # noqa: BLE001
-                            # Never lose the watcher to a posting failure. The
-                            # print above is the fallback record.
-                            print(f"  slack: not sent ({exc})", file=sys.stderr)
-                    seen.add(str(row.id))
                 if len(fresh):
+                    # The ledger is written after the posts so each row carries
+                    # its message's ts: the trader threads its replies there.
+                    fresh = post_alerts(poster, fresh, spx, hedge_budget)
+                    seen |= set(fresh["id"].astype(str))
                     append_ledger(session, fresh)
             except QuantDataError as exc:
                 print(f"  feed error, retrying next poll: {str(exc)[:120]}",

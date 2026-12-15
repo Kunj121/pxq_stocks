@@ -519,6 +519,12 @@ That matters for the buttons below: `chat.postMessage` returns a `ts`, so the
 trader can edit a message later, which a webhook cannot. Full setup for either
 transport is in [`execution/README.md`](../../execution/README.md).
 
+Since 2026-12-15 the alerter also records each alert's message (`slack_channel`,
+`slack_ts`) in the ledger, and the paper trader replies under it: skips, waits,
+fills, sells and button answers sit in the alert's thread, while the close
+summary and book-wide warnings stay in the channel. With only a webhook there is
+no ts, and the trader's lines post top-level as before.
+
 ---
 
 ## Watchlist news scores

@@ -266,7 +266,15 @@ presser's handle (`click` events; `exit button (@name)` is the sell's reason
 and shows in `tape` as "button"). Lots open before the buttons existed get a
 board line with buttons once, at the first start after the deploy
 (`post_board`); `book` tables the open lots and `book --post` re-posts the
-board by hand. A button exit records who pressed it. An exit made any other
+board by hand. A button exit records who pressed it.
+
+Threads (2026-12-15). The alerter writes each alert's Slack message as
+`slack_channel`/`slack_ts` in the ledger; the lot keeps it as `thread`, and
+every line about that alert replies under it: skips, waits and drops, the
+📏/📅 notes, broker errors, bought (with its buttons), sells and button
+answers. The close summary, calendar warnings, hedge lines and the board stay
+top-level. No ts (webhook-only, a pre-change row, a cold-start backlog) or a
+reply Slack refuses: the line posts top-level as before. An exit made any other
 way — in the Alpaca UI, or by any order without our client id — is booked
 from the account's own fills at the next poll (`hand_exit`; the fill's leg is
 `hand`, its reason "sold by hand"), and so is a fill of ours the state lost
@@ -428,7 +436,33 @@ PNL_ACTION = "pnl"
 
 LEDGER_COLUMNS = ["id", "ts", "ticker", "contractType", "strikePrice",
                   "expirationDate", "dte", "direction", "tradeSideCode",
-                  "tradeType", "premium", "optionPrice", "stockPrice", "size"]
+                  "tradeType", "premium", "optionPrice", "stockPrice", "size",
+                  "slack_channel", "slack_ts"]
+
+
+def thread_of(x: dict | None) -> dict | None:
+    """Where replies about an alert go: {"channel", "ts"} of the alert's own Slack
+    message, or None to post top-level.
+
+    `x` is a ledger row (the alerter writes `slack_channel`/`slack_ts` since
+    2026-12-15), a lot (which keeps the row's thread as `thread`), or a thread dict.
+    A ts must be a non-empty string: Slack ts values are ids, and one that went
+    through a float has lost the digits that make it point at a message.
+    """
+    if not isinstance(x, dict):
+        return None
+    if "slack_ts" in x:                         # a ledger row
+        ts, channel = x.get("slack_ts"), x.get("slack_channel")
+    elif "thread" in x:                         # a lot
+        return thread_of(x["thread"])
+    elif "signal_ts" in x or "symbol" in x:     # a lot from before threading
+        return None
+    else:                                       # a thread dict
+        ts, channel = x.get("ts"), x.get("channel")
+    if not isinstance(ts, str) or not ts.strip():
+        return None
+    return {"channel": channel if isinstance(channel, str) and channel.strip() else None,
+            "ts": ts.strip()}
 
 
 class TraderError(RuntimeError):
@@ -1155,14 +1189,26 @@ class Trader:
         return None if not adv else premium / adv * 1e4
 
     # -- helpers --------------------------------------------------------------
-    def say(self, text: str, blocks: list | None = None) -> dict | None:
+    def say(self, text: str, blocks: list | None = None, thread: dict | None = None) -> dict | None:
         """Print, and post to the channel when there is a poster. Returns the
-        post's response (`channel` and `ts` on the bot-token path) or None."""
+        post's response (`channel` and `ts` on the bot-token path) or None.
+
+        `thread` is the alert row or lot the message is about (see `thread_of`):
+        when it carries the alert's Slack message, the line goes in that thread.
+        A reply Slack refuses (thread gone, webhook-only poster) is posted
+        top-level instead, so nothing is lost to threading."""
         print(text, flush=True)
         if self.poster is None:
             return None
+        kw = {"blocks": blocks} if blocks else {}
+        where = thread_of(thread)
+        if where is not None:
+            try:
+                return self.poster.post(text, channel=where["channel"], thread_ts=where["ts"], **kw)
+            except Exception as exc:  # noqa: BLE001
+                print(f"  slack: thread reply not sent, posting top-level ({exc})", file=sys.stderr)
         try:
-            return self.poster.post(text, blocks=blocks) if blocks else self.poster.post(text)
+            return self.poster.post(text, **kw)
         except Exception as exc:  # noqa: BLE001
             print(f"  slack: not sent ({exc})", file=sys.stderr)
             return None
@@ -1174,17 +1220,19 @@ class Trader:
         self.state.event("skip", id=r["id"], print=describe(r), why=why,
                          session=session or r["ts"].strftime("%Y-%m-%d"))
         if not quiet:
-            self.say(f"⏭️ paper · {describe(r)} · skipped: {why}")
+            self.say(f"⏭️ paper · {describe(r)} · skipped: {why}", thread=r)
 
     # -- the channel's buttons ------------------------------------------------
-    def say_lot(self, lot: dict, text: str) -> None:
+    def say_lot(self, lot: dict, text: str, threaded: bool = True) -> None:
         """A lot's line with its Exit and P&L buttons under it while clicks can
         be received; plain text otherwise. The message is remembered on the
-        lot so the buttons come down when it closes."""
+        lot so the buttons come down when it closes. `threaded` puts it in the
+        alert's thread; the book listings pass False and stay top-level."""
+        thread = lot if threaded else None
         if not self.buttons:
-            self.say(text)
+            self.say(text, thread=thread)
             return
-        res = self.say(text, blocks=[section(text), self._buttons(lot)])
+        res = self.say(text, blocks=[section(text), self._buttons(lot)], thread=thread)
         if res is None:
             return
         posted = lot.setdefault("slack", [])
@@ -1272,7 +1320,7 @@ class Trader:
         for lot in sorted(opens, key=lambda l: l.get("opened_at") or ""):
             since = (lot.get("opened_at") or "")[:16].replace("T", " ")
             self.say_lot(lot, f"📋 paper · open · {mark_text(lot, self.mark(lot, positions))} · "
-                              f"*{lot['route']}* · in since {since}")
+                              f"*{lot['route']}* · in since {since}", threaded=False)
         return len(opens)
 
     def handle_clicks(self, now: datetime, session: str, market_open: bool = True) -> int:
@@ -1285,7 +1333,8 @@ class Trader:
                 self._click(c, now, session, market_open)
             except (TraderError, requests.RequestException) as exc:
                 print(f"  click {c.action_id} by @{c.user_name}: {exc}", file=sys.stderr)
-                self.say(f"🔘 paper · {c.action_id} by @{c.user_name} failed: {exc}")
+                self.say(f"🔘 paper · {c.action_id} by @{c.user_name} failed: {exc}",
+                         thread=self.state.lots.get(c.value))
         return len(clicks)
 
     def _click(self, c: Click, now: datetime, session: str, market_open: bool) -> None:
@@ -1300,14 +1349,14 @@ class Trader:
         if c.action_id == PNL_ACTION:
             positions = self.api.positions()
             self.say(f"🔎 paper · {mark_text(lot, self.mark(lot, positions))} · "
-                     f"{self.book_line(session, positions)} · asked by {who}")
+                     f"{self.book_line(session, positions)} · asked by {who}", thread=lot)
             return
         if c.action_id != EXIT_ACTION:
             self.say(f"🔘 paper · unknown button {c.action_id!r} from {who}")
             return
         if self.exit_users and not ({c.user_id, c.user_name} & self.exit_users):
             self.state.event("click_refused", user=c.user_name, lot=lot["id"], why="not on SLACK_EXIT_USERS")
-            self.say(f"✋ paper · exit of {name_of(lot)} by {who} refused: not on the exit list")
+            self.say(f"✋ paper · exit of {name_of(lot)} by {who} refused: not on the exit list", thread=lot)
             return
         self._exit_lot(lot, who, now, session, market_open, c)
 
@@ -1320,22 +1369,22 @@ class Trader:
             self._retire_buttons(lot, f"{status} · {who} pressed Exit at {hhmm(now)} ET", click)
             pnl = lot.get("pnl")
             self.say(f"🔘 paper · {name} is already {status}"
-                     + (f" · lot P&L {pnl:+,.0f}" if pnl is not None else "") + f" · {who}")
+                     + (f" · lot P&L {pnl:+,.0f}" if pnl is not None else "") + f" · {who}", thread=lot)
             return
         if status == "waiting":
             lot["status"] = "skipped"
             self.state.event("dropped", id=lot["id"], symbol=lot["symbol"], why=why)
             self._retire_buttons(lot, f"dropped by {who} at {hhmm(now)} ET", click)
-            self.say(f"🔘 paper · {name} was parked, never bought — dropped · {who}")
+            self.say(f"🔘 paper · {name} was parked, never bought — dropped · {who}", thread=lot)
             return
         if lot.get("sell_order"):
             so = lot["sell_order"]
             self.say(f"🔘 paper · {name}: already selling {so['qty']} ({so['why']}) since "
-                     f"{so['submitted'][11:16]} · {who}")
+                     f"{so['submitted'][11:16]} · {who}", thread=lot)
             return
         if not market_open:
             self.say(f"🔘 paper · {name}: market closed, nothing sent · "
-                     f"{mark_text(lot, self.mark(lot))} · {who}")
+                     f"{mark_text(lot, self.mark(lot))} · {who}", thread=lot)
             return
         if lot.get("buy_order"):
             bo = lot["buy_order"]
@@ -1346,7 +1395,7 @@ class Trader:
                              pending=bo["leg"])
             self._retire_buttons(lot, f"exit requested by {who} at {hhmm(now)} ET", click)
             self.say(f"🔘 paper · {name}: cancelled the resting {bo['leg']} order ({bo['qty']} at "
-                     f"{bo['limit']:.2f}); whatever filled sells at the next poll · {who}")
+                     f"{bo['limit']:.2f}); whatever filled sells at the next poll · {who}", thread=lot)
             return
         positions = self.api.positions()
         pos = positions.get(lot["symbol"])
@@ -1356,10 +1405,10 @@ class Trader:
             except TraderError as exc:
                 print(f"  {name}: fills not read ({exc})", file=sys.stderr)
             if lot["status"] == "closed":
-                self.say(f"🔘 paper · {name}: already sold by hand · lot P&L {lot['pnl']:+,.0f} · {who}")
+                self.say(f"🔘 paper · {name}: already sold by hand · lot P&L {lot['pnl']:+,.0f} · {who}", thread=lot)
             else:
                 self.say(f"🔘 paper · {name}: no position on the account and no fill that explains "
-                         f"it — written off at expiry · {who}")
+                         f"it — written off at expiry · {who}", thread=lot)
             return
         qty = int(float(pos["qty"]))
         lot["qty"] = qty
@@ -1370,7 +1419,7 @@ class Trader:
         how = (f"limit {so['limit']:.2f}, market after {EXIT_FALLBACK // 60} min"
                if so["limit"] else "at market")
         self._retire_buttons(lot, f"exit requested by {who} at {hhmm(now)} ET", click)
-        self.say(f"🔘 paper · exit {who} · {mark_text(lot, m)} · selling {qty} at {how}")
+        self.say(f"🔘 paper · exit {who} · {mark_text(lot, m)} · selling {qty} at {how}", thread=lot)
 
     def buy(self, lot: dict, qty: int, leg: str, now: datetime, limit: float | None = None) -> None:
         """Submit a buy (entry or add) and park it on the lot as pending. Without
@@ -1490,7 +1539,7 @@ class Trader:
                "spread_last": spread, "wait_on": None, "best_ask": None, "best_ask_at": None,
                "best_bid": None, "best_bid_at": None, "exec": [],
                "prev_close": None, "tape_spot": None, "tape": None, "tape_signed": None,
-               "runup_30m": None, "range_pos": None}
+               "runup_30m": None, "range_pos": None, "thread": thread_of(r)}
         self.state.lots[sid] = lot
         self._tape_at_print(lot, session)
         self._runup_at_print(lot, now)
@@ -1498,11 +1547,11 @@ class Trader:
             self.state.event("big", id=sid, symbol=symbol, prem_bp=lot["prem_bp"], dte=dte,
                              why="premium vs daily $ volume over the floor and long-dated: swing rules")
             self.say(f"📏 paper · {name_of(lot)} · ${r['premium']/1e6:.1f}M is {prem_bp:.0f} bp of "
-                     f"{r['ticker']}'s daily $ volume at {dte:.0f} dte — held under the ISO rules")
+                     f"{r['ticker']}'s daily $ volume at {dte:.0f} dte — held under the ISO rules", thread=lot)
         if window_h != 1.0:
             self.state.event("window", id=sid, symbol=symbol, dte=dte, hours=window_h)
             self.say(f"📅 paper · {name_of(lot)} · {dte:.0f} dte, over a week out — {window_h:g}h window, "
-                     f"target and band × √{window_h:g}")
+                     f"target and band × √{window_h:g}", thread=lot)
         self._tape(lot, bid, ask, now, "entry")
         gap = self._measure(lot, bid, ask, first=True)
         on = self._wait_on(lot, spread, gap)
@@ -1515,14 +1564,14 @@ class Trader:
             self.state.event("wait", id=sid, symbol=symbol, on="spread",
                              spread=None if spread is None else f"{spread*100:.1f}%")
             self.say(f"⏳ paper · {name_of(lot)} · {wide} — waiting up to "
-                     f"{STALE_SECONDS//60} min for it to narrow")
+                     f"{STALE_SECONDS//60} min for it to narrow", thread=lot)
             return
         if on == "gap":
             self.state.event("wait", id=sid, symbol=symbol, on="gap", print=lot["signal_price"],
                              mid=lot["mid_first"], gap=f"{gap*100:+.1f}%")
             self.say(f"⏳ paper · {name_of(lot)} · sweep paid {lot['signal_price']:.2f}, mid "
                      f"{lot['mid_first']:.2f} ({gap*100:+.1f}%) — over {self.gap_wait*100:.0f}%, "
-                     f"waiting up to {STALE_SECONDS//60} min")
+                     f"waiting up to {STALE_SECONDS//60} min", thread=lot)
             return
         self._enter(lot, now, session, bid, ask, gap)
 
@@ -1736,7 +1785,7 @@ class Trader:
             lot["status"] = "skipped"
             why = f"options buying power ${bp:,.0f} < ${cost:,.0f} for {qty}"
             self.state.event("skip", id=lot["id"], print=name_of(lot), session=session, why=why)
-            self.say(f"⏭️ paper · {name_of(lot)} · skipped: {why}")
+            self.say(f"⏭️ paper · {name_of(lot)} · skipped: {why}", thread=lot)
             return
         lot["status"] = "pending"
         self.state.event("size", id=lot["id"], symbol=lot["symbol"], gap=None if gap is None
@@ -1748,7 +1797,7 @@ class Trader:
         except TraderError as exc:
             lot["status"] = "skipped"
             self.state.event("skip", id=lot["id"], print=name_of(lot), why=str(exc), session=session)
-            self.say(f"⏭️ paper · {name_of(lot)} · skipped: the buy order was refused ({str(exc)[:160]})")
+            self.say(f"⏭️ paper · {name_of(lot)} · skipped: the buy order was refused ({str(exc)[:160]})", thread=lot)
         if self.dry_run:
             lot["status"] = "dry"
 
@@ -1764,7 +1813,7 @@ class Trader:
                 why = (f"mid never came within {self.gap_wait*100:.0f}% of the print in "
                        f"{age/60:.0f} min (last gap {lot['gap_entry']*100:+.1f}%)")
             self.state.event("skip", id=lot["id"], print=name_of(lot), why=why, session=session)
-            self.say(f"⏳ paper · {name_of(lot)} · dropped: {why}")
+            self.say(f"⏳ paper · {name_of(lot)} · dropped: {why}", thread=lot)
             return
         q = self.api.quote(lot["symbol"]) or {}
         bid, ask = float(q.get("bp") or 0), float(q.get("ap") or 0)
@@ -1798,7 +1847,7 @@ class Trader:
                     if lot["qty"] > 0:
                         self.sell(lot, lot["qty"], req["why"], now)
                         self.say(f"🔘 paper · {name_of(lot)}: {lot['qty']} filled before the cancel, "
-                                 f"selling it · {req['why']}")
+                                 f"selling it · {req['why']}", thread=lot)
                 if lot.get("sell_order"):
                     self._check_sell(lot, now, session)
                 if lot["status"] == "open" and not lot.get("sell_order"):
@@ -1926,7 +1975,7 @@ class Trader:
         self.say(f"📄 paper · sold {qty} {name_of(lot)} @ {price:.2f} · {pnl:+,.0f} "
                  f"({pct:+.0f}% vs {avg:.2f}) · {so['why']}{left}"
                  + (f" · lot P&L {lot['pnl']:+,.0f}" if lot["status"] == "closed" else "")
-                 + self._exec_note(lot, rec))
+                 + self._exec_note(lot, rec), thread=lot)
         if lot["status"] == "closed":
             self._retire_buttons(lot, f"closed · lot P&L {lot['pnl']:+,.0f} · {so['why']}")
 
@@ -2054,7 +2103,7 @@ class Trader:
             self.say(f"📄 paper · sold {n} {name_of(lot)} @ {price:.2f} · {pnl:+,.0f} "
                      f"({pct:+.0f}% vs {avg:.2f}) · {why} at {stamp}{left}"
                      + (f" · lot P&L {lot['pnl']:+,.0f}" if lot["status"] == "closed" else "")
-                     + " · booked from the account's fills")
+                     + " · booked from the account's fills", thread=lot)
             if lot["status"] == "closed" and was_open:
                 self._retire_buttons(lot, f"closed · lot P&L {lot['pnl']:+,.0f} · {why}")
                 if lot["exit_session"] < session:
@@ -2110,7 +2159,7 @@ class Trader:
                 self.state.event("rebooked", id=lot["id"], symbol=lot["symbol"], was=f"{was:+,.0f}",
                                  pnl=f"{lot['pnl']:+,.0f}", exit_session=lot["exit_session"])
                 self.say(f"📄 paper · {name_of(lot)} rebooked · lot P&L {lot['pnl']:+,.0f}, was "
-                         f"{was:+,.0f} written off at expiry · the account's fills say otherwise")
+                         f"{was:+,.0f} written off at expiry · the account's fills say otherwise", thread=lot)
         return n
 
     # -- the rules ------------------------------------------------------------
@@ -2733,7 +2782,7 @@ class Trader:
                 print(f"  entry failed for {describe(r)}: {exc}", file=sys.stderr)
                 self.state.event("skip", id=r["id"], print=describe(r), session=session,
                                  why=f"error: {str(exc)[:200]}")
-                self.say(f"⚠️ paper · {describe(r)} · not entered, broker error: {str(exc)[:160]}")
+                self.say(f"⚠️ paper · {describe(r)} · not entered, broker error: {str(exc)[:160]}", thread=r)
         self.manage(now, session)
         self.track_shadows(now, session)
         try:
@@ -3005,7 +3054,7 @@ def book_report(state_path: Path = STATE_FILE, post: bool = False, api: Alpaca |
         for l in opens:
             since = (l.get("opened_at") or "")[:16].replace("T", " ")
             t.say_lot(l, f"📋 paper · open · {mark_text(l, t.mark(l, positions))} · *{l['route']}* · "
-                         f"in since {since}")
+                         f"in since {since}", threaded=False)
         print(f"posted {len(opens)} lot(s)" + (" with buttons" if t.buttons else
               " without buttons (no SLACK_APP_TOKEN)"))
     return 0

@@ -2291,3 +2291,391 @@ def test_close_summary_flags_a_missing_calendar(trader):
     t.earnings_url = "https://example.invalid/cal.json"
     text = t.daily_summary(SESSION, post=False)
     assert "logging: earnings calendar MISSING" in text
+
+
+# -- Slack threading: every line about an alert replies under that alert ----------
+# The alerter writes each alert's Slack ts into the ledger (slack_channel, slack_ts);
+# the trader keeps it on the lot and threads skips, waits, fills, sells and button
+# answers there. Book-wide lines (summary, calendar, book listings) stay top-level.
+
+ALERT_TS, ALERT_CH = "1765800000.000777", "C0C43B7KDEH"
+
+
+class ThreadPoster:
+    """Records where every post went. Answers like the bot-token path."""
+
+    def __init__(self, said, fail_threads=False):
+        self.said, self.posts, self.updated, self.n = said, [], [], 0
+        self.fail_threads = fail_threads
+        self.blocks = []
+
+    def post(self, text, channel=None, thread_ts=None, blocks=None):
+        if thread_ts and self.fail_threads:
+            raise RuntimeError("thread_not_found")
+        self.n += 1
+        self.said.append(text)
+        self.blocks.append(blocks)
+        self.posts.append({"text": text, "channel": channel, "thread_ts": thread_ts, "blocks": blocks})
+        return {"ok": True, "channel": channel or ALERT_CH, "ts": f"1765800100.{self.n:06d}"}
+
+    def update(self, channel, ts, text, blocks=None):
+        self.updated.append((channel, ts, text, blocks))
+        return {"ok": True}
+
+    def where(self, needle):
+        """thread_ts of the last post containing `needle`."""
+        hits = [p for p in self.posts if needle in p["text"]]
+        assert hits, f"nothing posted containing {needle!r}: {[p['text'] for p in self.posts]}"
+        return hits[-1]["thread_ts"]
+
+
+def threaded(**over):
+    return signal(slack_channel=ALERT_CH, slack_ts=ALERT_TS, **over)
+
+
+@pytest.fixture
+def tt(trader):
+    t, api, state = trader
+    t.poster = ThreadPoster(t.said)
+    return t, api, state, t.poster
+
+
+# thread_of ------------------------------------------------------------------
+
+def test_thread_of_a_ledger_row():
+    assert T.thread_of(threaded()) == {"channel": ALERT_CH, "ts": ALERT_TS}
+
+
+@pytest.mark.parametrize("ts", [None, "", "   ", 1765800000.000777, 1765800000, b"1.0", ["1.0"]])
+def test_thread_of_rejects_a_missing_or_non_string_ts(ts):
+    assert T.thread_of(signal(slack_channel=ALERT_CH, slack_ts=ts)) is None
+
+
+def test_thread_of_a_row_from_before_the_alerter_wrote_ts():
+    # `ts` on a ledger row is the print's time, never a Slack ts
+    assert T.thread_of(signal()) is None
+
+
+def test_thread_of_keeps_a_ts_without_a_channel():
+    assert T.thread_of(signal(slack_ts=ALERT_TS)) == {"channel": None, "ts": ALERT_TS}
+    assert T.thread_of(signal(slack_ts=ALERT_TS, slack_channel="")) == {"channel": None, "ts": ALERT_TS}
+
+
+def test_thread_of_lots_and_dicts():
+    assert T.thread_of({"symbol": "X", "thread": {"channel": "C1", "ts": "1.2"}}) == {"channel": "C1", "ts": "1.2"}
+    assert T.thread_of({"symbol": "X", "thread": None}) is None
+    assert T.thread_of({"symbol": "X", "signal_ts": "2026-11-13T11:08"}) is None   # lot from before threading
+    assert T.thread_of({"channel": "C1", "ts": "1.2"}) == {"channel": "C1", "ts": "1.2"}
+    assert T.thread_of({"channel": "C1", "ts": 1.2}) is None
+    for x in (None, "1.2", 1.2, [], ()):
+        assert T.thread_of(x) is None
+
+
+def test_thread_of_strips_whitespace():
+    assert T.thread_of(signal(slack_ts=f" {ALERT_TS} ", slack_channel=ALERT_CH)) == {"channel": ALERT_CH, "ts": ALERT_TS}
+
+
+# say ------------------------------------------------------------------------
+
+def test_say_without_a_thread_posts_top_level(tt):
+    t, _, _, p = tt
+    t.say("hello")
+    assert p.posts[-1]["thread_ts"] is None and p.posts[-1]["channel"] is None
+
+
+def test_say_with_a_thread_replies_in_it(tt):
+    t, _, _, p = tt
+    res = t.say("hello", thread=threaded())
+    assert (p.posts[-1]["channel"], p.posts[-1]["thread_ts"]) == (ALERT_CH, ALERT_TS)
+    assert res["ts"] == f"1765800100.{p.n:06d}"
+
+
+def test_say_falls_back_to_top_level_when_the_reply_is_refused(trader, capsys):
+    t, _, _ = trader
+    t.poster = p = ThreadPoster(t.said, fail_threads=True)
+    res = t.say("hello", thread=threaded())
+    assert res is not None and p.posts[-1]["thread_ts"] is None and p.said == ["hello"]
+    assert "posting top-level" in capsys.readouterr().err
+
+
+def test_say_never_raises_when_slack_is_down(trader):
+    t, _, _ = trader
+
+    class Down:
+        def post(self, *a, **k):
+            raise RuntimeError("down")
+    t.poster = Down()
+    assert t.say("hello", thread=threaded()) is None
+    assert t.say("hello") is None
+
+
+def test_say_with_no_poster(trader):
+    t, _, _ = trader
+    t.poster = None
+    assert t.say("hello", thread=threaded()) is None
+
+
+def test_say_with_the_real_slack_class_token_path(trader, monkeypatch):
+    from execution.slack import Slack
+    for var in ("SLACK_BOT_TOKEN", "SLACK_WEBHOOK_URL", "SLACK_CHANNEL"):
+        monkeypatch.delenv(var, raising=False)
+    s = Slack(token="xoxb-t", channel="#pxq-options-signals")
+    sent = []
+    monkeypatch.setattr(s, "_api", lambda m, payload, form=False: sent.append((m, payload)) or
+                        {"ok": True, "channel": ALERT_CH, "ts": "9.9"})
+    t, _, _ = trader
+    t.poster = s
+    t.say("hello", thread=threaded())
+    t.say("top")
+    assert sent[0] == ("chat.postMessage", {"channel": ALERT_CH, "text": "hello", "thread_ts": ALERT_TS})
+    assert sent[1] == ("chat.postMessage", {"channel": "#pxq-options-signals", "text": "top"})
+
+
+def test_say_with_the_real_slack_class_thread_without_channel_uses_the_default(trader, monkeypatch):
+    from execution.slack import Slack
+    for var in ("SLACK_BOT_TOKEN", "SLACK_WEBHOOK_URL", "SLACK_CHANNEL"):
+        monkeypatch.delenv(var, raising=False)
+    s = Slack(token="xoxb-t", channel="#pxq-options-signals")
+    sent = []
+    monkeypatch.setattr(s, "_api", lambda m, payload, form=False: sent.append(payload) or {"ok": True})
+    t, _, _ = trader
+    t.poster = s
+    t.say("hello", thread=signal(slack_ts=ALERT_TS))
+    assert sent == [{"channel": "#pxq-options-signals", "text": "hello", "thread_ts": ALERT_TS}]
+
+
+def test_say_with_the_real_slack_class_webhook_only_falls_back(trader, monkeypatch):
+    # A webhook cannot reply in a thread: Slack.post raises, the line goes top-level.
+    from execution.slack import Slack
+    for var in ("SLACK_BOT_TOKEN", "SLACK_WEBHOOK_URL", "SLACK_CHANNEL"):
+        monkeypatch.delenv(var, raising=False)
+    s = Slack(webhook="https://hooks.slack.com/x")
+    hooked = []
+    monkeypatch.setattr(s, "_post_webhook", lambda text, blocks=None: hooked.append(text) or
+                        {"ok": True, "via": "webhook"})
+    t, _, _ = trader
+    t.poster = s
+    t.say("hello", thread=threaded())
+    assert hooked == ["hello"]
+
+
+# the lot's messages -----------------------------------------------------------
+
+def test_the_lot_keeps_its_alerts_thread(tt):
+    t, api, state, _ = tt
+    t.consider(threaded(), NOW, SESSION)
+    assert state.lots[SID]["thread"] == {"channel": ALERT_CH, "ts": ALERT_TS}
+
+
+def test_a_lot_from_an_old_ledger_row_has_no_thread(tt):
+    t, api, state, p = tt
+    lot = opened(t, api, state)
+    assert lot["thread"] is None
+    assert all(x["thread_ts"] is None for x in p.posts)
+
+
+def test_the_thread_survives_a_restart(tt, tmp_path):
+    t, api, state, _ = tt
+    t.consider(threaded(), NOW, SESSION)
+    state.save()
+    again = T.State(state.path, state.events)
+    assert again.lots[SID]["thread"] == {"channel": ALERT_CH, "ts": ALERT_TS}
+    t2 = T.Trader(api, again, alert_dir=tmp_path, **LEGACY)
+    t2.said = []
+    t2.poster = p2 = ThreadPoster(t2.said)
+    t2.say("after restart", thread=again.lots[SID])
+    assert p2.posts[-1]["thread_ts"] == ALERT_TS
+
+
+def test_bought_and_sold_reply_in_the_alerts_thread(tt):
+    t, api, state, p = tt
+    t.consider(threaded(), NOW, SESSION)
+    api.fill("o1", 4.50)
+    t.manage(NOW + timedelta(seconds=15), SESSION)
+    lot = state.lots[SID]
+    assert p.where("📄 paper · bought 9 AVGO 365C 11-23") == ALERT_TS
+    api.mark(lot["symbol"], 4.50 * 1.031)
+    t.manage(NOW + timedelta(minutes=12), SESSION)
+    api.fill("o2", 4.64)
+    t.manage(NOW + timedelta(minutes=13), SESSION)
+    assert lot["status"] == "closed"
+    assert p.where("📄 paper · sold 9 AVGO 365C 11-23") == ALERT_TS
+    assert all(x["channel"] == ALERT_CH for x in p.posts if x["thread_ts"])
+
+
+def test_buttons_ride_in_the_thread_and_come_down_from_there(tt):
+    t, api, state, p = tt
+    t.listener, t.buttons = FakeListener(), True
+    t.consider(threaded(), NOW, SESSION)
+    api.fill("o1", 4.50)
+    t.manage(NOW + timedelta(seconds=15), SESSION)
+    lot = state.lots[SID]
+    bought = [x for x in p.posts if "bought" in x["text"]][-1]
+    assert bought["thread_ts"] == ALERT_TS and [b["type"] for b in bought["blocks"]] == ["section", "actions"]
+    reply_ts = f"1765800100.{p.n:06d}"
+    assert lot["slack"] == [{"channel": ALERT_CH, "ts": reply_ts, "text": bought["text"]}]
+    api.mark(lot["symbol"], 4.50 * 1.031)
+    t.manage(NOW + timedelta(minutes=12), SESSION)
+    api.fill("o2", 4.64)
+    t.manage(NOW + timedelta(minutes=13), SESSION)
+    # the reply itself is edited: its own ts, in the alert's channel
+    assert p.updated and p.updated[-1][:2] == (ALERT_CH, reply_ts)
+    assert [b["type"] for b in p.updated[-1][3]] == ["section", "context"]
+
+
+def test_button_answers_reply_in_the_lots_thread(tt):
+    t, api, state, p = tt
+    t.listener, t.buttons = FakeListener(), True
+    t.consider(threaded(), NOW, SESSION)
+    api.fill("o1", 4.50)
+    t.manage(NOW + timedelta(seconds=15), SESSION)
+    t.listener.push("pnl", SID)
+    t.handle_clicks(NOW + timedelta(minutes=1), SESSION)
+    assert p.where("🔎 paper ·") == ALERT_TS
+    t.listener.push("exit", SID)
+    t.handle_clicks(NOW + timedelta(minutes=2), SESSION)
+    assert p.where("🔘 paper · exit @kunj") == ALERT_TS
+    t.listener.push("exit", "nope-not-a-lot")
+    t.handle_clicks(NOW + timedelta(minutes=3), SESSION)
+    assert p.where("on a lot this book does not know") is None          # no lot, no thread
+
+
+def test_refused_exit_replies_in_the_thread(tt):
+    t, api, state, p = tt
+    t.listener, t.buttons = FakeListener(), True
+    t.exit_users = {"someone-else"}
+    t.consider(threaded(), NOW, SESSION)
+    api.fill("o1", 4.50)
+    t.manage(NOW + timedelta(seconds=15), SESSION)
+    t.listener.push("exit", SID)
+    t.handle_clicks(NOW + timedelta(minutes=1), SESSION)
+    assert p.where("✋ paper") == ALERT_TS
+
+
+def test_a_failed_click_replies_in_the_lots_thread(tt, monkeypatch):
+    t, api, state, p = tt
+    t.listener, t.buttons = FakeListener(), True
+    t.consider(threaded(), NOW, SESSION)
+    api.fill("o1", 4.50)
+    t.manage(NOW + timedelta(seconds=15), SESSION)
+
+    def boom(*a, **k):
+        raise T.TraderError("positions 500")
+    monkeypatch.setattr(api, "positions", boom)
+    t.listener.push("pnl", SID)
+    t.handle_clicks(NOW + timedelta(minutes=1), SESSION)
+    assert p.where("pnl by @kunj failed") == ALERT_TS
+
+
+def test_skips_reply_in_the_alerts_thread(tt):
+    t, api, state, p = tt
+    api.ask = 0
+    t.consider(threaded(), NOW, SESSION)
+    assert p.where("⏭️ paper · ") == ALERT_TS
+
+
+def test_quiet_skips_post_nothing_anywhere(tt):
+    t, api, state, p = tt
+    t.consider(threaded(id="a", tradeSideCode="BID"), NOW, SESSION)
+    t.consider(threaded(id="b", tradeType="MULTI_LEG_COB"), NOW, SESSION)
+    assert p.posts == []
+
+
+def test_buying_power_and_refused_buy_skips_reply_in_the_thread(tt, monkeypatch):
+    t, api, state, p = tt
+    api.bp = 10.0
+    t.consider(threaded(id="bp"), NOW, SESSION)
+    assert p.where("skipped: options buying power") == ALERT_TS
+    api.bp = 90_000.0
+
+    def refuse(*a, **k):
+        raise T.TraderError("403 insufficient")
+    monkeypatch.setattr(api, "submit", refuse)
+    t.consider(threaded(id="refused", strikePrice=370.0), NOW, SESSION)
+    assert p.where("the buy order was refused") == ALERT_TS
+
+
+def test_waits_and_drops_reply_in_the_thread(tt):
+    t, api, state, p = tt
+    t.consider(threaded(optionPrice=3.95 / 1.06), NOW, SESSION)
+    assert p.where("⏳ paper · ") == ALERT_TS
+    t.manage(NOW + timedelta(minutes=19), SESSION)
+    assert state.lots[SID]["status"] == "skipped"
+    assert p.where("dropped:") == ALERT_TS
+
+
+def test_big_and_week_notes_reply_in_the_thread(tt):
+    t, api, state, p = tt
+    t.long_dte = 7
+    api.adv = 1_000_000_000.0                                   # the $1.5M print is 15 bp
+    t.consider(threaded(dte=30.0, expirationDate="2026-12-18"), NOW, SESSION)
+    notes = [x for x in p.posts if x["text"].startswith(("📏", "📅"))]
+    assert notes and all(x["thread_ts"] == ALERT_TS for x in notes)
+
+
+def test_broker_error_replies_in_the_thread(tmp_path, monkeypatch):
+    api = FakeAlpaca()
+    state = T.State(tmp_path / "state.json", tmp_path / "events.jsonl")
+    pq.write_table(pa.Table.from_pylist([threaded()]), tmp_path / f"alerts_{SESSION}.parquet")
+    t = T.Trader(api, state, alert_dir=tmp_path, **LEGACY)
+    t.said = []
+    t.poster = p = ThreadPoster(t.said)
+
+    def boom(symbol):
+        raise T.TraderError("GET /v2/options/contracts: 500 gave up")
+    monkeypatch.setattr(api, "contract", boom)
+    t.pass_once(NOW)
+    assert p.where("broker error") == ALERT_TS
+
+
+def test_whole_path_from_the_ledger_file_to_the_thread(tmp_path):
+    """The alerter's parquet, the trader's read, the entry and the reply."""
+    api = FakeAlpaca()
+    state = T.State(tmp_path / "state.json", tmp_path / "events.jsonl")
+    rows = [threaded(), signal(id="legacy-row", strikePrice=370.0)]
+    table = pa.Table.from_pylist([dict(r, slack_ts=r.get("slack_ts"), slack_channel=r.get("slack_channel"))
+                                  for r in rows])
+    pq.write_table(table, tmp_path / f"alerts_{SESSION}.parquet")
+    t = T.Trader(api, state, alert_dir=tmp_path, kelly_frac=0.5, long_dte=99, **LEGACY)
+    t.said = []
+    t.poster = p = ThreadPoster(t.said)
+    t.pass_once(NOW)
+    assert state.lots[SID]["thread"] == {"channel": ALERT_CH, "ts": ALERT_TS}
+    assert state.lots["legacy-row"]["thread"] is None
+    api.fill("o1", 4.50)
+    api.fill("o2", 4.50)
+    t.pass_once(NOW + timedelta(seconds=15))
+    assert p.where("bought 9 AVGO 365C") == ALERT_TS
+    assert p.where("AVGO 370C") is None
+
+
+def test_read_ledger_with_and_without_the_slack_columns(tmp_path):
+    pq.write_table(pa.Table.from_pylist([signal()]), tmp_path / f"alerts_{SESSION}.parquet")
+    (r,) = T.read_ledger(SESSION, tmp_path)
+    assert "slack_ts" not in r and T.thread_of(r) is None
+    pq.write_table(pa.Table.from_pylist([threaded()]), tmp_path / f"alerts_{SESSION}.parquet")
+    (r,) = T.read_ledger(SESSION, tmp_path)
+    assert T.thread_of(r) == {"channel": ALERT_CH, "ts": ALERT_TS}
+
+
+def test_read_ledger_with_all_null_slack_columns(tmp_path):
+    table = pa.Table.from_pylist([signal()]).append_column(
+        "slack_ts", pa.nulls(1)).append_column("slack_channel", pa.nulls(1))
+    assert table.schema.field("slack_ts").type == pa.null()
+    pq.write_table(table, tmp_path / f"alerts_{SESSION}.parquet")
+    (r,) = T.read_ledger(SESSION, tmp_path)
+    assert r["slack_ts"] is None and T.thread_of(r) is None
+
+
+def test_book_wide_lines_stay_top_level(tt):
+    t, api, state, p = tt
+    t.listener, t.buttons = FakeListener(), True
+    t.consider(threaded(), NOW, SESSION)
+    api.fill("o1", 4.50)
+    t.manage(NOW + timedelta(seconds=15), SESSION)
+    state.lots[SID].pop("slack")                       # as if the bought line never reached Slack
+    assert t.post_board() == 1
+    listing = [x for x in p.posts if x["text"].startswith("📋 paper · open")]
+    assert listing and all(x["thread_ts"] is None for x in listing)
+    t.daily_summary(SESSION, post=True)
+    assert p.posts[-1]["thread_ts"] is None
