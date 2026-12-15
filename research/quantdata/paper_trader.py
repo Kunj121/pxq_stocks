@@ -2672,6 +2672,7 @@ class Trader:
                 f"{sum(1 for r in rows if r[5]=='closed')} closed, {sum(1 for r in rows if r[5]=='open')} open, "
                 f"{skipped} skipped\n"
                 f"{vol_line(vol)}"
+                f"{self._logging_line(session)}"
                 f"since start: {total_since:+,.0f} realised over "
                 f"{sum(1 for l in self.state.lots.values() if l['status']=='closed')} lots")
         self.state.meta["summary_session"] = session
@@ -2681,6 +2682,36 @@ class Trader:
             self.say(text)
         self.state.save()
         return text
+
+    def _logging_line(self, session: str) -> str:
+        """What the shadow logs recorded today, so the channel shows they are working without
+        reading the droplet's files: IV/RV on AUTO fills, runner shadows on target hits, and the
+        earnings calendar in hand. Empty when there is nothing to say."""
+        try:
+            auto = [l for l in self.state.lots.values() if l.get("entry_session") == session
+                    and l.get("route") == "AUTO" and any(f["side"] == "buy" for f in l.get("fills", []))]
+            ivrv = [l for l in auto if l.get("iv_rv") is not None]
+            hot = [l for l in ivrv if l.get("event_iv")]
+            hits = [l for l in auto if any("target" in str(f.get("why", "")) for f in l.get("fills", [])
+                                           if f["side"] == "sell")]
+            runs = [l for l in hits if l.get("runner")]
+            done = [l["runner"] for l in runs if l["runner"].get("vs_target") is not None]
+            qual = sum(1 for l in runs if l["runner"].get("qualifies"))
+            parts = []
+            if auto:
+                parts.append(f"iv/rv {len(ivrv)}/{len(auto)} fills" + (f" ({len(hot)} event-iv)" if hot else ""))
+            if hits:
+                parts.append(f"runner {len(runs)}/{len(hits)} target hits, {qual} qualifying"
+                             + (f", trailed {statistics.mean(r['vs_target'] for r in done)*100:+.2f} pts vs target"
+                                if done else ""))
+            if self.cal:
+                parts.append(f"earnings calendar {str(self.cal.get('asof', '?'))[:10]}")
+            elif self.earnings_url:
+                parts.append("earnings calendar MISSING")
+            return ("logging: " + " · ".join(parts) + "\n") if parts else ""
+        except Exception as exc:  # noqa: BLE001 — the summary stands without it
+            print(f"  logging line: {exc}", file=sys.stderr)
+            return ""
 
     # -- loop -----------------------------------------------------------------
     def pass_once(self, now: datetime | None = None) -> None:

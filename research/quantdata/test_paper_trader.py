@@ -2270,3 +2270,24 @@ def test_a_broker_error_on_entry_is_posted_not_silent(tmp_path, monkeypatch):
     t.pass_once(NOW)
     assert any("⚠️ paper · AVGO 365C 11-23" in s and "broker error" in s for s in t.said)
     assert "error: GET" in events(state, "skip")[-1]["why"]
+
+
+def test_close_summary_reports_what_the_shadow_logs_recorded(trader):
+    t, api, state = trader
+    t.cal = {"asof": "2026-11-13T00:00:00Z", "reports": {}}
+    lot = short_call(t, api, state)
+    api.mark(lot["symbol"], 4.50 * (1 + lot["target_pct"] + 0.001))
+    t.manage(NOW + timedelta(minutes=5), SESSION)
+    api.fill(lot["sell_order"]["id"], api.bid)
+    t.manage(NOW + timedelta(minutes=6), SESSION)
+    t.track_runners(datetime(2026, 11, 13, 15, 51, tzinfo=ET), SESSION)
+    text = t.daily_summary(SESSION, post=False)
+    assert "logging: iv/rv 1/1 fills (1 event-iv) · runner 1/1 target hits, 0 qualifying, trailed" in text
+    assert "earnings calendar 2026-11-13" in text
+
+
+def test_close_summary_flags_a_missing_calendar(trader):
+    t, api, state = trader
+    t.earnings_url = "https://example.invalid/cal.json"
+    text = t.daily_summary(SESSION, post=False)
+    assert "logging: earnings calendar MISSING" in text
