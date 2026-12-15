@@ -2223,3 +2223,50 @@ def test_no_calendar_changes_nothing(trader):
     assert t.cal is None and not any("calendar" in s for s in t.said)
     t.manage(datetime(2026, 11, 16, 15, 50, tzinfo=ET), "2026-11-16")
     assert lot["sell_order"] is None
+
+
+# -- skips are posted to the channel ------------------------------------------------
+
+def test_a_candidate_skip_is_posted_with_its_reason(trader):
+    t, api, state = trader
+    api.tradable = False
+    t.consider(signal(), NOW, SESSION)
+    assert any("⏭️ paper · AVGO 365C 11-23" in s and "not tradable on Alpaca" in s for s in t.said)
+
+
+def test_no_ask_skip_is_posted(trader):
+    t, api, state = trader
+    api.ask = 0
+    t.consider(signal(), NOW, SESSION)
+    assert any("skipped: no ask for AVGO261123C00365000" in s for s in t.said)
+
+
+def test_bid_multileg_and_stale_skips_stay_quiet(trader):
+    t, api, state = trader
+    t.consider(signal(id="a", tradeSideCode="BID"), NOW, SESSION)
+    t.consider(signal(id="b", tradeType="MULTI_LEG_COB"), NOW, SESSION)
+    t.consider(signal(id="c", ts=NOW - timedelta(hours=2)), NOW, SESSION)
+    assert len(events(state, "skip")) == 3 and not any("⏭️" in s for s in t.said)
+
+
+def test_buying_power_skip_is_posted(trader):
+    t, api, state = trader
+    api.bp = 10.0
+    t.consider(signal(), NOW, SESSION)
+    assert any("skipped: options buying power $10" in s for s in t.said)
+
+
+def test_a_broker_error_on_entry_is_posted_not_silent(tmp_path, monkeypatch):
+    api = FakeAlpaca()
+    state = T.State(tmp_path / "state.json", tmp_path / "events.jsonl")
+    pq.write_table(pa.Table.from_pylist([signal()]), tmp_path / f"alerts_{SESSION}.parquet")
+    t = T.Trader(api, state, alert_dir=tmp_path, **LEGACY)
+    t.said = []
+    t.poster = FakePoster(t.said)
+
+    def boom(symbol):
+        raise T.TraderError("GET /v2/options/contracts: 500 gave up")
+    monkeypatch.setattr(api, "contract", boom)
+    t.pass_once(NOW)
+    assert any("⚠️ paper · AVGO 365C 11-23" in s and "broker error" in s for s in t.said)
+    assert "error: GET" in events(state, "skip")[-1]["why"]

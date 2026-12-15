@@ -1167,9 +1167,14 @@ class Trader:
             print(f"  slack: not sent ({exc})", file=sys.stderr)
             return None
 
-    def skip(self, r: dict, why: str, session: str | None = None) -> None:
+    def skip(self, r: dict, why: str, session: str | None = None, quiet: bool = False) -> None:
+        """Log the skip, and post it (2026-12-15, after a DELL 315P alert went untraded with
+        nothing in the channel to say why) unless `quiet`: bid-side, multi-leg and stale prints
+        are never candidates and would only add noise."""
         self.state.event("skip", id=r["id"], print=describe(r), why=why,
                          session=session or r["ts"].strftime("%Y-%m-%d"))
+        if not quiet:
+            self.say(f"⏭️ paper · {describe(r)} · skipped: {why}")
 
     # -- the channel's buttons ------------------------------------------------
     def say_lot(self, lot: dict, text: str) -> None:
@@ -1418,12 +1423,12 @@ class Trader:
         self.state.seen.add(sid)
 
         if r["tradeSideCode"] not in BUY_SIDES:
-            return self.skip(r, "printed on the bid, not followed")
+            return self.skip(r, "printed on the bid, not followed", quiet=True)
         if "COB" in str(r.get("tradeType") or ""):
-            return self.skip(r, "multi-leg routing")
+            return self.skip(r, "multi-leg routing", quiet=True)
         age = (now - r["ts"]).total_seconds()
         if age > STALE_SECONDS:
-            return self.skip(r, f"stale, {age/60:.0f} min old when first seen")
+            return self.skip(r, f"stale, {age/60:.0f} min old when first seen", quiet=True)
         route = route_of(r.get("tradeType"))
         prem_bp = self.premium_bp(r["ticker"], float(r["premium"]))
         dte = None if r.get("dte") is None else float(r["dte"])
@@ -1729,8 +1734,9 @@ class Trader:
                    waited_s=int((now - datetime.fromisoformat(lot["first_seen"])).total_seconds()))
         if bp < cost:
             lot["status"] = "skipped"
-            self.state.event("skip", id=lot["id"], print=name_of(lot), session=session,
-                             why=f"options buying power ${bp:,.0f} < ${cost:,.0f} for {qty}")
+            why = f"options buying power ${bp:,.0f} < ${cost:,.0f} for {qty}"
+            self.state.event("skip", id=lot["id"], print=name_of(lot), session=session, why=why)
+            self.say(f"⏭️ paper · {name_of(lot)} · skipped: {why}")
             return
         lot["status"] = "pending"
         self.state.event("size", id=lot["id"], symbol=lot["symbol"], gap=None if gap is None
@@ -1742,6 +1748,7 @@ class Trader:
         except TraderError as exc:
             lot["status"] = "skipped"
             self.state.event("skip", id=lot["id"], print=name_of(lot), why=str(exc), session=session)
+            self.say(f"⏭️ paper · {name_of(lot)} · skipped: the buy order was refused ({str(exc)[:160]})")
         if self.dry_run:
             lot["status"] = "dry"
 
@@ -2693,6 +2700,9 @@ class Trader:
                 self.consider(r, now, session)
             except TraderError as exc:
                 print(f"  entry failed for {describe(r)}: {exc}", file=sys.stderr)
+                self.state.event("skip", id=r["id"], print=describe(r), session=session,
+                                 why=f"error: {str(exc)[:200]}")
+                self.say(f"⚠️ paper · {describe(r)} · not entered, broker error: {str(exc)[:160]}")
         self.manage(now, session)
         self.track_shadows(now, session)
         try:
