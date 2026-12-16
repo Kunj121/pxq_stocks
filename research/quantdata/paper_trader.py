@@ -9,6 +9,7 @@
     python research/quantdata/paper_trader.py depth        # each entry's size vs the ask size, and the mid after the fill
     python research/quantdata/paper_trader.py shadow       # 0-1 dte calls: the traded 0.3σ exit beside the logged 0.2σ one
     python research/quantdata/paper_trader.py runner       # target hits: trend score and a kept-quarter runner (logged only)
+    python research/quantdata/paper_trader.py extremes     # every lot's low/high bid and a stop replay (--post: to Slack)
 
 What it trades
 --------------
@@ -283,6 +284,23 @@ written off at expiry with no sell fill is reconciled the same way
 (`rebooked`). A hand sell closes what the signal bought, oldest first and no
 more than that; a hand buy is the account's own trade and is left alone.
 
+Bookkeeping cap and shadow exits (2026-12-16)
+---------------------------------------------
+A lot manages and sells at most what its own fills bought less sold, whatever the
+account holds (`_owned`): on 2026-12-07 MU 662.5C bought 1, took the account's 2 and
+sold them, booking +4,010 for a +205 trade. Contracts beyond the lot's fills are left
+alone and the channel hears once (`position_extra`); a sell that fills more than the
+lot held books only the lot's share (`oversold`); `_reconcile` reads only the lot's
+own `pxqsig-<id>-` orders, never another lot's on the same contract.
+
+Three loss rules are logged on every AUTO lot, never traded ("i dont know if i trust
+the hard stop", then "yes this shadow stop is a good idea"): a stop at SHADOW_STOP_X
+times the lot's target, confirmed over two polls with a sane spread (🔸 in the thread);
+a time exit halfway through the window (⏱); and a SHADOW_CAP cost cap on the entry
+(on the bought line). The close summary nets each against the real P&L
+("shadow exits: ..."). At the first start after the deploy the trader posts every
+lot's lowest and highest bid with a replay of seven stops (`extremes`, once).
+
 Paper only, by construction
 ---------------------------
 The trading host is `paper-api.alpaca.markets`, hardcoded. Keys that do not
@@ -408,6 +426,24 @@ EARNINGS_EXIT_TIME = "15:45"
 EARNINGS_REFRESH_H = 6        # re-download at most this often
 EARNINGS_STALE_DAYS = 10      # older than this: post a warning (once a session) and keep going
 EVENT_IV_RV = 1.5             # IV at least this multiple of RV20 is tagged `event_iv`
+# Shadow exits (2026-12-16, "yes this shadow stop is a good idea"): logged, never traded. Each
+# AUTO lot records where three loss rules would have acted, so they can be judged on live
+# lots before any of them sells anything (see `_shadow_exits`, `shadow_exits_line`):
+#   stop       the bid at or below -SHADOW_STOP_X x the lot's own target, on SHADOW_STOP_CHECKS
+#              polls in a row spanning at least SHADOW_STOP_HOLD_S, with the spread inside
+#              SPREAD_MAX: a one-tick hole in the bid does not count. 2x target, not 1.5x: on
+#              the December lots with real bars both MU 12-18 puts fell -14 % inside their
+#              first hour and then paid the target; 1.5x (-12 %) would have sold both.
+#   time exit  the bid halfway through the lot's window (30 min of 1 h, 90 of 3 h)
+#   cost cap   the contracts SHADOW_CAP dollars would have bought at the entry fill
+SHADOW_STOP_X = 2.0
+SHADOW_STOP_CHECKS = 2
+SHADOW_STOP_HOLD_S = 30
+SHADOW_TIME_FRAC = 0.5
+SHADOW_CAP = 4000.0
+SHADOW_STOP_SLIP = 0.01       # replay only: a stop is booked this much under its level
+REPLAY_STOPS = (("1.5x target", 1.5, None), ("2x target", 2.0, None), ("2.5x target", 2.5, None),
+                ("-8%", None, 0.08), ("-10%", None, 0.10), ("-12%", None, 0.12), ("-15%", None, 0.15))
 
 # -- exposure and hedge ------------------------------------------------------
 BETAS_FILE = ROOT / "data" / "spy_betas.parquet"
@@ -833,6 +869,129 @@ def lot_pnl(lot: dict) -> float:
     """Realised P&L over every fill on the lot, in dollars; anything unsold counts as nothing."""
     return round(sum(f["qty"] * f["price"] * (1 if f["side"] == "sell" else -1)
                      for f in lot["fills"]) * 100, 2)
+
+
+def lot_cost(lot: dict) -> float:
+    """Dollars paid for every contract the lot bought."""
+    return sum(f["qty"] * f["price"] for f in lot.get("fills", []) if f["side"] == "buy") * 100
+
+
+def avg_entry(lot: dict) -> float:
+    """The lot's blended entry from its own buy fills (0 with none)."""
+    buys = [f for f in lot.get("fills", []) if f["side"] == "buy"]
+    n = sum(f["qty"] for f in buys)
+    return sum(f["qty"] * f["price"] for f in buys) / n if n else 0.0
+
+
+def replayable(lot: dict) -> bool:
+    """A closed AUTO lot with a recorded low and a target: enough to replay a stop on."""
+    return (lot.get("route") == "AUTO" and lot.get("status") == "closed"
+            and lot.get("min_gain") is not None and lot.get("target_pct") is not None
+            and lot_cost(lot) > 0 and any(f["side"] == "sell" for f in lot.get("fills", [])))
+
+
+def stop_level(lot: dict, mult: float | None, flat: float | None) -> float:
+    """A stop as a positive fraction: `mult` x the lot's own target, or a flat fraction."""
+    return flat if flat is not None else mult * float(lot["target_pct"])
+
+
+def stop_replay(lots: list[dict], variants=REPLAY_STOPS,
+                slip: float = SHADOW_STOP_SLIP) -> tuple[list[dict], int]:
+    """Replay each stop on the closed AUTO lots from their recorded lowest bid (`min_gain`).
+    The low is tracked from the fill to the exit, so a lot whose low reached the stop would
+    have been sold there: booked at the level less `slip`, on the lot's cost. A lot that
+    never got that low keeps its real P&L. It ignores the confirmation the live shadow
+    needs (two polls), so it fires a little more often than the shadow would. Returns one
+    row per variant and how many closed AUTO lots had no recorded low."""
+    auto = [l for l in lots if l.get("route") == "AUTO" and l.get("status") == "closed"
+            and any(f["side"] == "buy" for f in l.get("fills", []))]
+    ok = [l for l in auto if replayable(l)]
+    actual = sum(float(l.get("pnl") if l.get("pnl") is not None else lot_pnl(l)) for l in ok)
+    rows = []
+    for label, mult, flat in variants:
+        total, stopped, winners_hit, saved, lost = 0.0, 0, 0, 0.0, 0.0
+        for l in ok:
+            real = float(l.get("pnl") if l.get("pnl") is not None else lot_pnl(l))
+            lvl = stop_level(l, mult, flat)
+            if float(l["min_gain"]) <= -lvl:
+                pnl = -(lvl + slip) * lot_cost(l)
+                stopped += 1
+                if real > 0:
+                    winners_hit += 1
+                if pnl >= real:
+                    saved += pnl - real
+                else:
+                    lost += real - pnl
+            else:
+                pnl = real
+            total += pnl
+        rows.append({"label": label, "total": round(total, 2), "actual": round(actual, 2),
+                     "stopped": stopped, "winners_stopped": winners_hit,
+                     "saved": round(saved, 2), "cost": round(lost, 2), "n": len(ok)})
+    return rows, len(auto) - len(ok)
+
+
+def extremes_rows(lots: list[dict]) -> list[dict]:
+    """Every lot that bought something: entry, lowest and highest bid gain in the hold, when
+    the low came, and how it ended. The raw material for any stop or exit replay."""
+    out = []
+    for l in lots:
+        if not any(f["side"] == "buy" for f in l.get("fills", [])):
+            continue
+        sells = [f for f in l["fills"] if f["side"] == "sell"]
+        cost = lot_cost(l)
+        pnl = float(l.get("pnl") if l.get("pnl") is not None else lot_pnl(l)) if l["status"] == "closed" else None
+        low_min = None
+        if l.get("min_gain_at") and l.get("opened_at"):
+            try:
+                low_min = round((datetime.fromisoformat(l["min_gain_at"])
+                                 - datetime.fromisoformat(l["opened_at"])).total_seconds() / 60)
+            except ValueError:
+                low_min = None
+        how = sells[-1].get("why", "") if sells else l["status"]
+        how = next((w for k, w in (("target", "target"), ("band", "band"), ("end of day", "eod"),
+                                   ("exit button", "button"), ("by hand", "hand"), ("expiry", "expiry"),
+                                   ("trim", "trim"), ("gave back", "giveback"), ("report", "earnings"))
+                    if k in how), how[:10])
+        out.append({"session": l.get("entry_session", ""), "lot": name_of(l), "route": l.get("route", ""),
+                    "qty": sum(f["qty"] for f in l["fills"] if f["side"] == "buy"),
+                    "entry": round(avg_entry(l), 2), "cost": round(cost, 2),
+                    "target": l.get("target_pct"), "low": l.get("min_gain"), "low_min": low_min,
+                    "high": l.get("max_gain"), "ret": None if pnl is None or not cost else pnl / cost,
+                    "pnl": pnl, "how": how, "status": l["status"]})
+    return sorted(out, key=lambda r: (r["session"], r["lot"]))
+
+
+def extremes_text(lots: list[dict], chunk: int = 30) -> list[str]:
+    """`extremes_rows` and the stop replay as Slack messages, each a code block of at most
+    `chunk` rows. One per chunk, so a long book never hits a message limit."""
+    rows = extremes_rows(lots)
+    pct = lambda v: "" if v is None else f"{v*100:+.1f}%"
+    w = max([len(r["lot"]) for r in rows] + [8])
+    head = (f"{'date':10} {'lot':<{w}} {'rt':4} {'qty':>3} {'in':>7} {'tgt':>6} {'low':>7} {'@min':>4} "
+            f"{'high':>7} {'ret':>7} {'P&L':>7}  how")
+    lines = [f"{r['session']:10} {r['lot']:<{w}} {r['route'][:4]:4} {r['qty']:>3} {r['entry']:>7.2f} "
+             f"{pct(r['target']):>6} {pct(r['low']):>7} {'' if r['low_min'] is None else r['low_min']:>4} "
+             f"{pct(r['high']):>7} {pct(r['ret']):>7} "
+             f"{'' if r['pnl'] is None else format(r['pnl'], '+,.0f'):>7}  {r['how']}" for r in rows]
+    msgs = []
+    for i in range(0, max(len(lines), 1), chunk):
+        part = lines[i:i + chunk] or ["no lots with fills"]
+        title = (f"📈 paper · every lot's lowest and highest bid in the hold "
+                 f"({i // chunk + 1}/{max(1, -(-len(lines) // chunk))})")
+        msgs.append(f"{title}\n```\n{head}\n" + "\n".join(part) + "\n```")
+    reps, missing = stop_replay(lots)
+    if reps and reps[0]["n"]:
+        rl = [f"{'stop':12} {'total':>8} {'vs real':>8} {'stopped':>7} {'winners':>7} {'saved':>7} {'cost':>7}"]
+        for r in reps:
+            rl.append(f"{r['label']:12} {r['total']:>+8,.0f} {r['total'] - r['actual']:>+8,.0f} "
+                      f"{r['stopped']:>7} {r['winners_stopped']:>7} {r['saved']:>+7,.0f} {-r['cost']:>+7,.0f}")
+        msgs.append(f"🧪 paper · stop replay on {reps[0]['n']} closed AUTO lots (real total "
+                    f"{reps[0]['actual']:+,.0f})\n```\n" + "\n".join(rl) + "\n```\n"
+                    f"a lot whose recorded low reached the stop is booked at the stop "
+                    f"-{SHADOW_STOP_SLIP*100:g}%; the rest keep their real P&L · "
+                    f"{missing} closed AUTO lot(s) have no recorded low and are left out")
+    return msgs
 
 
 # ---------------------------------------------------------------------------
@@ -1410,8 +1569,12 @@ class Trader:
                 self.say(f"🔘 paper · {name}: no position on the account and no fill that explains "
                          f"it — written off at expiry · {who}", thread=lot)
             return
-        qty = int(float(pos["qty"]))
+        qty = self._owned(lot, int(float(pos["qty"])), session)
         lot["qty"] = qty
+        if qty <= 0:
+            self.say(f"🔘 paper · {name}: the account holds {pos['qty']} but this lot's own fills hold "
+                     f"none — nothing sold · {who}", thread=lot)
+            return
         m = self.mark(lot, positions)
         lot["exit_by"] = who
         self.sell(lot, qty, why, now)
@@ -1895,6 +2058,12 @@ class Trader:
                 self._set_target(lot, price)
             self.state.event("buy_filled", id=lot["id"], leg=bo["leg"], symbol=lot["symbol"],
                              qty=filled, price=price, position=lot["qty"])
+            cap_note = ""
+            if bo["leg"] == "in":
+                try:
+                    cap_note = self._shadow_cap(lot, filled, price)
+                except Exception as exc:  # noqa: BLE001 — a log, never allowed to stop a fill
+                    print(f"  cost cap for {name_of(lot)}: {exc}", file=sys.stderr)
             verb = "bought" if bo["leg"] == "in" else f"added {bo['leg']}:"
             if bo["leg"] == "in" and lot["route"] == "AUTO" and lot.get("target_pct") is not None:
                 tgt = lot["target_pct"]
@@ -1915,7 +2084,8 @@ class Trader:
                               f"(${filled*price*100:,.0f}) · *{lot['route']}* · signal "
                               f"{lot['signal_side']} ${lot['signal_premium']/1e6:.1f}M at "
                               f"{lot['signal_ts'][11:16]}{gap_note}{gap_note_t}"
-                              f"{self._tape_note(lot) if bo['leg'] == 'in' else ''}{self._exec_note(lot, rec)}")
+                              f"{self._tape_note(lot) if bo['leg'] == 'in' else ''}{self._exec_note(lot, rec)}"
+                              f"{cap_note}")
         elif lot["status"] == "pending":
             lot["status"] = "skipped"
             lot.pop("exit_request", None)
@@ -1968,6 +2138,16 @@ class Trader:
               now: datetime | None = None, o: dict | None = None) -> None:
         rec = self._exec(lot, "sell", so, qty, price, now or datetime.now(ET), o)
         lot["sell_order"] = None
+        held = held_of(lot)
+        if qty > held:
+            # never book more than the lot bought: the rest of the fill was not the lot's
+            self.state.event("oversold", id=lot["id"], symbol=lot["symbol"], filled=qty, lot=held,
+                             price=price, why="sell filled more than the lot held; booked the lot's share")
+            self.say(f"⚠️ paper · {name_of(lot)}: sell filled {qty} but the lot held {held} — "
+                     f"booking {held}", thread=lot)
+            qty = held
+        if qty <= 0:
+            return
         pnl, pct, avg = self._book_sell(lot, so["leg"], qty, price, session, so["why"], so.get("id"))
         left = f" · {lot['qty']} left" if lot["qty"] > 0 else " · flat"
         self.state.event("sell_filled", id=lot["id"], symbol=lot["symbol"], qty=qty,
@@ -2067,6 +2247,8 @@ class Trader:
             fill_session = when.strftime("%Y-%m-%d")
             cid = o.get("client_order_id") or ""
             ours = cid.startswith(CLIENT_PREFIX + "-")
+            if ours and not cid.startswith(client_id(lot["id"], "")):
+                continue                # another lot's order on the same contract: its fill, not ours
             if ours:
                 leg = cid.split("-", 2)[-1]
                 if leg in known_legs:
@@ -2182,16 +2364,23 @@ class Trader:
                                  why="no position and no unbooked fill on the account: expired")
                 self._retire_buttons(lot, f"closed · no position on the account · lot P&L {lot['pnl']:+,.0f}")
             return
-        qty = int(float(pos["qty"]))
-        if qty < held_of(lot) and self._reconcile_due(lot, now):
-            # fewer on the account than our fills say: part of the lot was sold outside the book
+        acct = int(float(pos["qty"]))
+        mismatch = acct < held_of(lot) or (acct > held_of(lot) and not lot.get("buy_order")
+                                           and lot.get("extra_seen") != acct)
+        if mismatch and self._reconcile_due(lot, now):
+            # fewer on the account than our fills say: part of the lot was sold outside the book;
+            # more: a fill of ours the state lost (an add resting is not read: its fill is booked
+            # by _check_buy, and reading it here as well would count it twice)
             try:
                 self._reconcile(lot, session, now)
             except TraderError as exc:
                 print(f"  {name_of(lot)}: fills not read ({exc})", file=sys.stderr)
             if lot["status"] == "closed":
                 return
+        qty = self._owned(lot, acct, session)
         lot["qty"] = qty
+        if qty <= 0:
+            return
         try:
             q = self.api.quote(lot["symbol"]) or {}
         except TraderError:
@@ -2200,6 +2389,11 @@ class Trader:
         gain = self.gain(lot, pos, q)
         self._track(lot, gain, now)
         clock = hhmm(now)
+        if lot["route"] == "AUTO":
+            try:
+                self._shadow_exits(lot, qty, gain, q, now)
+            except Exception as exc:  # noqa: BLE001 — a log, never allowed to touch the rules below
+                print(f"  shadow exits for {name_of(lot)}: {exc}", file=sys.stderr)
 
         # the one rule both routes share: never carry an option through expiry
         if session >= lot["expiry"] and clock >= EXPIRY_EXIT_TIME:
@@ -2212,6 +2406,94 @@ class Trader:
             self._iso(lot, qty, gain, now, session, clock)
         else:
             self._auto(lot, qty, gain, now, clock)
+
+    def _owned(self, lot: dict, acct: int, session: str) -> int:
+        """Contracts this lot may sell: what the account holds, never more than the lot's own
+        fills bought less sold. On 2026-12-07 MU 662.5C bought 1, the account held 2, the
+        lot took the account's 2 and sold them: +4,010 booked for a +205 trade. Whatever
+        the account holds beyond the lot's fills belongs to something else (another lot,
+        a hand trade, another strategy) and is left alone; the channel hears once."""
+        held = held_of(lot)
+        own = max(0, min(acct, held))
+        if acct > held and not lot.get("buy_order"):     # an add resting: its fill is on the way
+            if lot.get("extra_seen") != acct:
+                lot["extra_seen"] = acct
+                self.state.event("position_extra", id=lot["id"], symbol=lot["symbol"], account=acct,
+                                 lot=held, why="the account holds more than the lot bought: not ours, not sold")
+                self.say(f"⚠️ paper · {name_of(lot)}: the account holds {acct}, this lot's own fills "
+                         f"{held} · managing {own}, the other {acct - own} is left alone", thread=lot)
+        elif lot.get("extra_seen") is not None:
+            lot["extra_seen"] = None
+        return own
+
+    def _shadow_exits(self, lot: dict, qty: int, gain: float, q: dict, now: datetime) -> None:
+        """The shadow stop and the shadow time exit, logged and never traded (see SHADOW_STOP_X).
+        Each fires at most once a lot, records the bid, the gain and the dollars it would have
+        booked on the contracts held, and says so under the alert. Runs on the quote the rules
+        already read: no extra call to the broker."""
+        bid, ask = float(q.get("bp") or 0), float(q.get("ap") or 0)
+        avg = avg_entry(lot)
+        if bid <= 0 or avg <= 0 or not lot.get("opened_at") or lot.get("target_pct") is None:
+            return
+        spread = spread_of(bid, ask)
+        opened = datetime.fromisoformat(lot["opened_at"])
+        mins = round((now - opened).total_seconds() / 60, 1)
+        at = now.isoformat(timespec="seconds")
+
+        st = lot.get("shadow_stop")
+        if st is None:
+            st = lot["shadow_stop"] = {"x": SHADOW_STOP_X, "pct": round(SHADOW_STOP_X * float(lot["target_pct"]), 5),
+                                       "status": "watching", "below": 0, "below_since": None}
+        wide = self.spread_max if self.spread_max is not None else SPREAD_MAX
+        if st["status"] == "watching" and spread is not None and spread <= wide:
+            if gain <= -st["pct"]:
+                st["below"] += 1
+                st["below_since"] = st["below_since"] or at
+                held_s = (now - datetime.fromisoformat(st["below_since"])).total_seconds()
+                if st["below"] >= SHADOW_STOP_CHECKS and held_s >= SHADOW_STOP_HOLD_S:
+                    pnl = round((bid - avg) * qty * 100, 2)
+                    st.update(status="fired", at=at, minutes=mins, bid=bid, gain=round(gain, 5),
+                              qty=qty, pnl=pnl)
+                    self.state.event("shadow_stop", id=lot["id"], symbol=lot["symbol"], bid=bid,
+                                     gain=f"{gain*100:+.1f}%", stop=f"-{st['pct']*100:.1f}%",
+                                     qty=qty, pnl=f"{pnl:+,.0f}", minutes=mins)
+                    self.say(f"🔸 paper · shadow stop · {name_of(lot)} · would have sold {qty} at "
+                             f"{bid:.2f} ({gain*100:+.1f}%, stop -{st['pct']*100:.1f}% = "
+                             f"{SHADOW_STOP_X:g}x target) at {hhmm(now)} → {pnl:+,.0f} · not traded",
+                             thread=lot)
+            else:
+                st["below"], st["below_since"] = 0, None
+
+        te = lot.get("shadow_time")
+        w = float(lot.get("window_h") or 1.0)
+        half = timedelta(hours=w * SHADOW_TIME_FRAC)
+        if te is None and now - opened >= half + timedelta(minutes=10):
+            # halfway passed while nobody watched (a lot open across the deploy, a restart):
+            # the bid now is not the bid then, so it is recorded as missed, not guessed
+            lot["shadow_time"] = {"frac": SHADOW_TIME_FRAC, "missed": True, "at": at}
+        elif te is None and now - opened >= half:
+            pnl = round((bid - avg) * qty * 100, 2)
+            lot["shadow_time"] = {"frac": SHADOW_TIME_FRAC, "at": at, "minutes": mins, "bid": bid,
+                                  "gain": round(gain, 5), "qty": qty, "pnl": pnl}
+            self.state.event("shadow_time", id=lot["id"], symbol=lot["symbol"], bid=bid,
+                             gain=f"{gain*100:+.1f}%", qty=qty, pnl=f"{pnl:+,.0f}", minutes=mins)
+            self.say(f"⏱ paper · shadow time exit · {name_of(lot)} · halfway ({w * SHADOW_TIME_FRAC * 60:.0f} min), "
+                     f"no target yet: would have sold {qty} at {bid:.2f} ({gain*100:+.1f}%) → {pnl:+,.0f} "
+                     f"· not traded", thread=lot)
+
+    def _shadow_cap(self, lot: dict, filled: int, price: float) -> str:
+        """At an AUTO entry fill: the contracts SHADOW_CAP dollars would have bought, logged.
+        Returns the note for the bought line (empty when the cap does not bind)."""
+        cost = filled * price * 100
+        if lot.get("route") != "AUTO" or price <= 0 or cost <= SHADOW_CAP:
+            return ""
+        cap_qty = max(1, int(SHADOW_CAP // (price * 100)))
+        if cap_qty >= filled:
+            return ""
+        lot["shadow_cap"] = {"cap": SHADOW_CAP, "qty": cap_qty, "of": filled, "cost": round(cost, 2)}
+        self.state.event("shadow_cap", id=lot["id"], symbol=lot["symbol"], cap=SHADOW_CAP,
+                         qty=cap_qty, of=filled, cost=f"{cost:,.0f}")
+        return f" · cost cap ${SHADOW_CAP:,.0f}: would have bought {cap_qty}, not {filled} (logged only)"
 
     def gain(self, lot: dict, pos: dict, q: dict | None = None) -> float:
         """The lot's gain as the **bid** against the blended entry: what a sale
@@ -2722,6 +3004,7 @@ class Trader:
                 f"{skipped} skipped\n"
                 f"{vol_line(vol)}"
                 f"{self._logging_line(session)}"
+                f"{self.shadow_exits_line(session)}"
                 f"since start: {total_since:+,.0f} realised over "
                 f"{sum(1 for l in self.state.lots.values() if l['status']=='closed')} lots")
         self.state.meta["summary_session"] = session
@@ -2761,6 +3044,55 @@ class Trader:
         except Exception as exc:  # noqa: BLE001 — the summary stands without it
             print(f"  logging line: {exc}", file=sys.stderr)
             return ""
+
+    def shadow_exits_line(self, session: str) -> str:
+        """The day's shadow exits against what the lots really did, for the close summary:
+        the stop, the halfway time exit (all of them, and only those red at halfway) and the
+        cost cap. Dollars are the shadow's P&L minus the lot's real P&L. Empty with no AUTO
+        lot closed today."""
+        try:
+            lots = [l for l in self.state.lots.values() if l.get("entry_session") == session
+                    and l.get("route") == "AUTO" and l.get("status") == "closed"
+                    and any(f["side"] == "buy" for f in l.get("fills", []))]
+            if not lots:
+                return ""
+            real = lambda l: float(l.get("pnl") if l.get("pnl") is not None else lot_pnl(l))
+            fmt = lambda d: (f"saved ${d:,.0f}" if d >= 0 else f"cost ${-d:,.0f}")
+            fired = [l for l in lots if (l.get("shadow_stop") or {}).get("status") == "fired"]
+            d_stop = [l["shadow_stop"]["pnl"] - real(l) for l in fired]
+            parts = [f"stop {len(fired)}/{len(lots)} fired"
+                     + (f" · saved ${sum(d for d in d_stop if d > 0):,.0f} / cost ${-sum(d for d in d_stop if d < 0):,.0f}"
+                        f" (net {sum(d_stop):+,.0f})" if fired else "")]
+            timed = [l for l in lots if (l.get("shadow_time") or {}).get("pnl") is not None]
+            if timed:
+                d_all = sum(l["shadow_time"]["pnl"] - real(l) for l in timed)
+                red = [l for l in timed if l["shadow_time"]["gain"] < 0]
+                d_red = sum(l["shadow_time"]["pnl"] - real(l) for l in red)
+                parts.append(f"halfway exit {len(timed)} reached: all {fmt(d_all)}"
+                             + (f", only the {len(red)} red {fmt(d_red)}" if red else ", none red"))
+            capped = [l for l in lots if l.get("shadow_cap")]
+            if capped:
+                d_cap = sum(real(l) * l["shadow_cap"]["qty"] / l["shadow_cap"]["of"] - real(l) for l in capped)
+                parts.append(f"cost cap ${SHADOW_CAP:,.0f} on {len(capped)}: {fmt(d_cap)}")
+            return "shadow exits: " + " · ".join(parts) + "\n"
+        except Exception as exc:  # noqa: BLE001 — the summary stands without it
+            print(f"  shadow exits line: {exc}", file=sys.stderr)
+            return ""
+
+    def post_extremes(self, once_key: str | None = "extremes_posted") -> int:
+        """Every lot's lowest and highest bid and the stop replay, to the channel. With
+        `once_key`, only if the state has never posted it (the first start after the
+        deploy); the key is set before posting, so a Slack failure never repeats it on
+        every restart. Returns the messages sent."""
+        if once_key and self.state.meta.get(once_key):
+            return 0
+        if once_key:
+            self.state.meta[once_key] = datetime.now(ET).isoformat(timespec="seconds")
+            self.state.save()
+        msgs = extremes_text(list(self.state.lots.values()))
+        for m in msgs:
+            self.say(m)
+        return len(msgs)
 
     # -- loop -----------------------------------------------------------------
     def pass_once(self, now: datetime | None = None) -> None:
@@ -2884,6 +3216,15 @@ def run(interval: int = 15, once: bool = False, dry_run: bool = False, slack: bo
             print(f"book: {n} lot(s) booked from the account's fills — sold by hand, or a fill the state lost")
     except (TraderError, requests.RequestException) as exc:
         print(f"  reconcile: {exc}", file=sys.stderr)
+    if poster is not None and not dry_run:
+        try:
+            n = trader.post_extremes()
+            if n:
+                print(f"extremes: posted every lot's low/high and the stop replay ({n} message(s)), once")
+        except Exception as exc:  # noqa: BLE001 — a report, never allowed to stop the start
+            print(f"  extremes: {exc}", file=sys.stderr)
+    print(f"shadow (logged only): stop at {SHADOW_STOP_X:g}x target on {SHADOW_STOP_CHECKS} polls over "
+          f"{SHADOW_STOP_HOLD_S}s · halfway time exit · cost cap ${SHADOW_CAP:,.0f}")
     if listener is not None:
         try:
             n = trader.post_board()
@@ -3258,6 +3599,25 @@ def shadow_report(state_path: Path = STATE_FILE) -> int:
     return 0
 
 
+def extremes_report(state_path: Path = STATE_FILE, post: bool = False) -> int:
+    """Every lot's lowest and highest bid in the hold and the stop replay (`extremes_text`),
+    printed; with `post`, to the channel too. Reads state.json, never writes it."""
+    if not state_path.is_file():
+        print(f"no state at {state_path}")
+        return 1
+    lots = list(json.loads(state_path.read_text()).get("lots", {}).values())
+    msgs = extremes_text(lots)
+    for m in msgs:
+        print(m)
+    if post:
+        from execution.slack import Slack
+        poster = Slack()
+        for m in msgs:
+            poster.post(m)
+        print(f"posted {len(msgs)} message(s)")
+    return 0
+
+
 def runner_report(state_path: Path = STATE_FILE) -> int:
     """The runner shadow and the IV/RV tag, from a state.json: every AUTO lot that hit its
     target, the trend score then, and what keeping RUNNER_FRAC with a trailing stop would have
@@ -3490,7 +3850,8 @@ def vol_report(state_path: Path = STATE_FILE, api: Alpaca | None = None, min_n: 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("command", nargs="?", default="run",
-                   choices=["run", "report", "gaps", "summary", "vol", "exec", "tape", "book", "shadow", "depth", "runner"])
+                   choices=["run", "report", "gaps", "summary", "vol", "exec", "tape", "book", "shadow", "depth", "runner",
+                            "extremes"])
     p.add_argument("--session", default=None, help="summary: the session to summarise (default today)")
     p.add_argument("--post", action="store_true",
                    help="summary/book: post it to Slack as well as printing")
@@ -3549,6 +3910,8 @@ def main() -> int:
             return runner_report(Path(a.state))
         if a.command == "depth":
             return depth_report(Path(a.state))
+        if a.command == "extremes":
+            return extremes_report(Path(a.state), post=a.post)
         if a.command == "vol":
             try:
                 api: Alpaca | None = Alpaca()

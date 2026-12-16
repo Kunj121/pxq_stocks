@@ -1425,7 +1425,8 @@ def test_hand_buys_are_not_the_lots(trader):
     lot = opened(t, api, state)
     api.hand_buy(lot["symbol"], 5, 4.00, at=NOW + timedelta(minutes=5))        # the account holds 14
     t.manage(NOW + timedelta(minutes=6), SESSION)
-    assert lot["status"] == "open" and lot["qty"] == 14                          # the rules manage what is held, as before
+    assert lot["status"] == "open" and lot["qty"] == 9                           # the lot manages its own 9, never the hand 5 (2026-12-16)
+    assert events(state, "position_extra")[-1]["account"] == 14
     api.hand_sell(lot["symbol"], 14, 5.00, at=NOW + timedelta(minutes=20))
     t.manage(NOW + timedelta(minutes=21), SESSION)
     assert lot["status"] == "closed" and lot["pnl"] == pytest.approx(450.0)      # 9 sold against the 9 bought
@@ -2679,3 +2680,567 @@ def test_book_wide_lines_stay_top_level(tt):
     assert listing and all(x["thread_ts"] is None for x in listing)
     t.daily_summary(SESSION, post=True)
     assert p.posts[-1]["thread_ts"] is None
+
+
+# -- bookkeeping cap (2026-12-16) ------------------------------------------------
+# A lot sells at most what its own fills bought less sold; it reads only its own
+# pxqsig-<id>- orders. The MU 662.5C bug: bought 1, the account held 2, it sold 2
+# and booked +4,010 for a +205 trade.
+
+def quote_at(api, sym, px, spread=0.01):
+    """Bid at px, ask `spread` above it: a tight market the shadow stop will read."""
+    api.mark(sym, px)
+    api.ask = round(px * (1 + spread), 2)
+
+
+def test_mu_662_5c_replay_sells_only_the_one_it_bought(trader):
+    t, api, state = trader
+    api.ask, api.bid = 36.00, 35.90
+    t.consider(signal(optionPrice=36.0), NOW, SESSION)
+    api.fill("o1", 36.00)
+    t.manage(NOW + timedelta(seconds=15), SESSION)
+    lot = state.lots[SID]
+    assert lot["status"] == "open" and held_of_lot(lot) == 1
+    api.hand_buy(lot["symbol"], 1, 35.00, at=NOW + timedelta(minutes=1))   # the account now holds 2
+    quote_at(api, lot["symbol"], 38.76)                                    # through the 3 % target
+    t.manage(NOW + timedelta(minutes=2), SESSION)
+    so = api.last()
+    assert so["side"] == "sell" and so["qty"] == "1"                       # was "2" before the fix
+    api.fill(so["id"], 38.05)
+    t.manage(NOW + timedelta(minutes=3), SESSION)
+    assert lot["status"] == "closed" and lot["pnl"] == pytest.approx(205.0)
+    assert api.positions()[lot["symbol"]]["qty"] == "1"                    # the other one is untouched
+
+
+def held_of_lot(lot):
+    return T.held_of(lot)
+
+
+def test_a_sell_that_fills_more_than_the_lot_held_books_only_the_lots_share(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    api.hand_buy(lot["symbol"], 9, 4.00, at=NOW + timedelta(minutes=1))
+    quote_at(api, lot["symbol"], 4.65)
+    t.manage(NOW + timedelta(minutes=2), SESSION)
+    so = api.last()
+    assert so["qty"] == "9"
+    so["qty"] = "18"                                                        # the broker fills 18 anyway
+    api.fill(so["id"], 4.64)
+    t.manage(NOW + timedelta(minutes=3), SESSION)
+    assert lot["status"] == "closed" and lot["pnl"] == pytest.approx((4.64 - 4.50) * 9 * 100)
+    assert sum(f["qty"] for f in lot["fills"] if f["side"] == "sell") == 9
+    assert events(state, "oversold")[-1]["filled"] == 18
+    assert any("sell filled 18 but the lot held 9" in s for s in t.said)
+
+
+def test_the_extra_contracts_are_announced_once_and_forgotten_when_gone(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    api.hand_buy(lot["symbol"], 3, 4.00, at=NOW + timedelta(minutes=1))
+    for m in (2, 3, 4):
+        t.manage(NOW + timedelta(minutes=m), SESSION)
+    warn = [s for s in t.said if "the account holds 12" in s]
+    assert len(warn) == 1 and "managing 9, the other 3 is left alone" in warn[0]
+    assert len(events(state, "position_extra")) == 1 and lot["qty"] == 9
+    api.hand_sell(lot["symbol"], 3, 4.10, at=NOW + timedelta(minutes=5))   # the extra goes away by hand
+    # 9 left on the account = the lot's 9: the hand sale closes what the signal bought, oldest first,
+    # exactly as before the fix (the reconcile books it on the lot) — that rule is unchanged
+    t.manage(NOW + timedelta(minutes=7), SESSION)
+    assert lot["extra_seen"] is None and lot["status"] == "open" and lot["qty"] == 9
+
+
+def test_reconcile_never_books_another_lots_order_on_the_same_contract(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    other = api.submit(lot["symbol"], "sell", 9, "sell_to_close", T.client_id("deadbeef-0000-1111", "x1"))
+    api.fill(other["id"], 4.60, at=NOW + timedelta(minutes=5))             # another lot's exit
+    t.manage(NOW + timedelta(minutes=6), SESSION)
+    assert not [f for f in lot["fills"] if f["side"] == "sell"]            # was booked as our x1 before
+    assert not events(state, "fill_recovered") and not events(state, "hand_exit")
+    assert lot["status"] == "open"
+
+
+def test_our_own_lost_sell_is_still_recovered(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    mine = api.submit(lot["symbol"], "sell", 9, "sell_to_close", T.client_id(SID, "x1"))
+    api.fill(mine["id"], 4.60, at=NOW + timedelta(minutes=5))              # ours, lost from the state
+    t.manage(NOW + timedelta(minutes=6), SESSION)
+    assert lot["status"] == "closed" and lot["pnl"] == pytest.approx(90.0)
+    assert events(state, "fill_recovered")
+
+
+def test_a_lost_buy_fill_of_ours_is_recovered_when_the_account_holds_more(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    add = api.submit(lot["symbol"], "buy", 9, "buy_to_open", T.client_id(SID, "add1"))
+    api.fill(add["id"], 4.00, at=NOW + timedelta(minutes=5))               # the state never heard of it
+    t.manage(NOW + timedelta(minutes=6), SESSION)
+    assert lot["qty"] == 18 and T.held_of(lot) == 18
+    assert [f["leg"] for f in lot["fills"]] == ["in", "add1"]
+    assert not events(state, "position_extra")
+
+
+def test_a_resting_add_is_not_counted_twice(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    t.buy(lot, 9, "add1", NOW + timedelta(minutes=10))
+    oid = lot["buy_order"]["id"]
+    api.fill(oid, 4.00, at=NOW + timedelta(minutes=10))
+    api.orders[oid]["status"] = "partially_filled"                          # filled on the account, not done
+    t.manage(NOW + timedelta(minutes=10, seconds=20), SESSION)
+    assert lot["qty"] == 9 and not events(state, "position_extra")         # no warning for our own add
+    api.orders[oid]["status"] = "filled"
+    t.manage(NOW + timedelta(minutes=11), SESSION)
+    assert [f["leg"] for f in lot["fills"]].count("add1") == 1
+    assert lot["qty"] == 18
+
+
+def test_exit_button_sells_only_the_lots_own(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    api.hand_buy(lot["symbol"], 5, 4.00, at=NOW + timedelta(minutes=1))
+    t._exit_lot(lot, "@kunj", NOW + timedelta(minutes=2), SESSION, True)
+    assert api.last()["side"] == "sell" and api.last()["qty"] == "9"
+    assert "selling 9 at" in t.said[-1]
+
+
+def test_exit_button_with_no_contracts_of_its_own_sells_nothing(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    lot["fills"] = []                                                       # the lot's fills say nothing
+    n = len(api.orders)
+    t._exit_lot(lot, "@kunj", NOW + timedelta(minutes=2), SESSION, True)
+    assert len(api.orders) == n and "nothing sold" in t.said[-1]
+
+
+def test_a_lot_with_nothing_of_its_own_is_not_traded(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    lot["fills"], lot["reconciled_at"] = [], (NOW + timedelta(minutes=2)).isoformat()
+    quote_at(api, lot["symbol"], 5.00)                                      # far through the target
+    n = len(api.orders)
+    t.manage(NOW + timedelta(minutes=2, seconds=30), SESSION)
+    assert len(api.orders) == n and lot["qty"] == 0 and lot["status"] == "open"
+
+
+def test_iso_trims_use_the_lots_own_count(trader):
+    t, api, state = trader
+    lot = opened(t, api, state, tradeType="ISO")
+    api.hand_buy(lot["symbol"], 11, 4.00, at=NOW + timedelta(minutes=1))   # 20 on the account
+    quote_at(api, lot["symbol"], 4.50 * 1.21)
+    t.manage(NOW + timedelta(minutes=2), SESSION)
+    assert api.last()["side"] == "sell" and api.last()["qty"] == str(T.half(9))
+
+
+# -- shadow stop (logged, never traded) ----------------------------------------
+
+def stop_polls(t, api, lot, px, start, n=3, every=15, spread=0.01):
+    quote_at(api, lot["symbol"], px, spread)
+    for i in range(n):
+        t.manage(start + timedelta(seconds=i * every), SESSION)
+
+
+def test_shadow_stop_fires_after_two_polls_over_30s_and_trades_nothing(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)                                             # fixed 3 % target: stop -6 %
+    n = len(api.orders)
+    quote_at(api, lot["symbol"], 4.14)                                      # -8 %
+    t.manage(NOW + timedelta(minutes=5), SESSION)
+    assert lot["shadow_stop"]["status"] == "watching" and lot["shadow_stop"]["below"] == 1
+    t.manage(NOW + timedelta(minutes=5, seconds=15), SESSION)              # 2 polls, only 15 s
+    assert lot["shadow_stop"]["status"] == "watching"
+    t.manage(NOW + timedelta(minutes=5, seconds=30), SESSION)
+    st = lot["shadow_stop"]
+    assert st["status"] == "fired" and st["pct"] == pytest.approx(0.06)
+    assert st["bid"] == 4.14 and st["qty"] == 9 and st["pnl"] == pytest.approx(-324.0)
+    assert st["gain"] == pytest.approx(-0.08, abs=1e-4)
+    assert len(api.orders) == n and lot["sell_order"] is None and lot["status"] == "open"
+    assert t.said[-1] == ("🔸 paper · shadow stop · AVGO 365C 11-23 · would have sold 9 at 4.14 "
+                          "(-8.0%, stop -6.0% = 2x target) at 11:15 → -324 · not traded")
+    assert events(state, "shadow_stop")[-1]["pnl"] == "-324"
+
+
+def test_shadow_stop_does_not_change_the_real_band_exit(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    stop_polls(t, api, lot, 4.14, NOW + timedelta(minutes=5))
+    assert lot["shadow_stop"]["status"] == "fired" and lot["sell_order"] is None
+    t.manage(NOW + timedelta(minutes=59), SESSION)
+    assert lot["sell_order"] is None                                        # inside the window, as before
+    quote_at(api, lot["symbol"], 4.05)                                      # -10 %
+    t.manage(NOW + timedelta(minutes=61), SESSION)
+    assert "below the -5.7% band (fixed × √3.6h)" in lot["sell_order"]["why"]
+
+
+def test_shadow_stop_resets_when_the_bid_recovers(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    quote_at(api, lot["symbol"], 4.14)
+    t.manage(NOW + timedelta(minutes=5), SESSION)
+    quote_at(api, lot["symbol"], 4.40)
+    t.manage(NOW + timedelta(minutes=5, seconds=15), SESSION)
+    assert lot["shadow_stop"]["below"] == 0 and lot["shadow_stop"]["below_since"] is None
+    quote_at(api, lot["symbol"], 4.14)
+    t.manage(NOW + timedelta(minutes=5, seconds=45), SESSION)
+    assert lot["shadow_stop"]["status"] == "watching"                       # the count restarted
+
+
+def test_shadow_stop_ignores_a_wide_spread_and_no_bid(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    stop_polls(t, api, lot, 4.14, NOW + timedelta(minutes=5), n=4, spread=0.07)
+    assert lot["shadow_stop"]["status"] == "watching" and lot["shadow_stop"]["below"] == 0
+    api.bid = 0
+    t.manage(NOW + timedelta(minutes=7), SESSION)
+    assert lot["shadow_stop"]["status"] == "watching"
+
+
+def test_shadow_stop_at_exactly_the_level_counts(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    stop_polls(t, api, lot, 4.50 * 0.94, NOW + timedelta(minutes=5))
+    assert lot["shadow_stop"]["status"] == "fired"
+
+
+def test_shadow_stop_just_inside_the_level_does_not(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    stop_polls(t, api, lot, 4.50 * 0.9405, NOW + timedelta(minutes=5), n=5)
+    assert lot["shadow_stop"]["status"] == "watching"
+
+
+def test_shadow_stop_fires_once(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    stop_polls(t, api, lot, 4.14, NOW + timedelta(minutes=5), n=6)
+    quote_at(api, lot["symbol"], 4.00)
+    t.manage(NOW + timedelta(minutes=8), SESSION)
+    assert len(events(state, "shadow_stop")) == 1
+    assert sum("shadow stop" in s for s in t.said) == 1 and lot["shadow_stop"]["bid"] == 4.14
+
+
+def test_shadow_stop_is_twice_a_sigma_target_with_the_long_window(trader):
+    t, api, state = trader
+    sym = "AVGO261123C00365000"
+    api.ivs[sym], api.deltas[sym], api.spots["AVGO"] = 1.35, 0.47, 678.86
+    lot = opened(t, api, state)
+    tgt = lot["target_pct"]
+    stop_polls(t, api, lot, 4.50 * (1 - 1.9 * tgt), NOW + timedelta(minutes=5))
+    assert lot["shadow_stop"]["status"] == "watching"
+    assert lot["shadow_stop"]["pct"] == pytest.approx(2 * tgt, abs=1e-5)
+    stop_polls(t, api, lot, 4.50 * (1 - 2.05 * tgt), NOW + timedelta(minutes=6))
+    assert lot["shadow_stop"]["status"] == "fired"
+
+
+def test_shadow_stop_posts_in_the_alerts_thread(tt):
+    t, api, state, p = tt
+    lot = opened(t, api, state, slack_channel=ALERT_CH, slack_ts=ALERT_TS)
+    stop_polls(t, api, lot, 4.14, NOW + timedelta(minutes=5))
+    assert p.where("shadow stop") == ALERT_TS
+
+
+def test_iso_lots_get_no_shadow_exits(trader):
+    t, api, state = trader
+    lot = opened(t, api, state, tradeType="ISO")
+    stop_polls(t, api, lot, 4.14, NOW + timedelta(minutes=5))
+    t.manage(NOW + timedelta(minutes=40), SESSION)
+    assert "shadow_stop" not in lot and "shadow_time" not in lot and "shadow_cap" not in lot
+
+
+def test_a_broken_shadow_never_touches_the_real_exit(trader, capsys):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    def boom(*a, **k):
+        raise ZeroDivisionError("shadow bug")
+    t._shadow_exits = boom
+    quote_at(api, lot["symbol"], 4.65)
+    t.manage(NOW + timedelta(minutes=2), SESSION)
+    assert "target +3.0%" in lot["sell_order"]["why"]
+    assert "shadow exits for AVGO 365C 11-23: shadow bug" in capsys.readouterr().err
+
+
+def test_shadow_stop_on_a_lot_missing_its_target_is_skipped(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    lot.pop("target_pct")
+    lot.pop("shadow_stop", None)                                            # as a lot from before both existed
+    stop_polls(t, api, lot, 4.14, NOW + timedelta(minutes=5))
+    assert "shadow_stop" not in lot
+
+
+# -- shadow time exit ------------------------------------------------------------
+
+def opened_at(lot):
+    return datetime.fromisoformat(lot["opened_at"])
+
+
+def test_shadow_time_exit_at_half_the_one_hour_window(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    o = opened_at(lot)
+    quote_at(api, lot["symbol"], 4.32)                                      # -4 %
+    t.manage(o + timedelta(minutes=29, seconds=50), SESSION)
+    assert "shadow_time" not in lot
+    t.manage(o + timedelta(minutes=30), SESSION)
+    te = lot["shadow_time"]
+    assert te["minutes"] == 30.0 and te["bid"] == 4.32 and te["qty"] == 9
+    assert te["pnl"] == pytest.approx(-162.0) and te["gain"] == pytest.approx(-0.04, abs=1e-4)
+    assert t.said[-1] == ("⏱ paper · shadow time exit · AVGO 365C 11-23 · halfway (30 min), no target yet: "
+                          "would have sold 9 at 4.32 (-4.0%) → -162 · not traded")
+    t.manage(o + timedelta(minutes=31), SESSION)
+    assert len(events(state, "shadow_time")) == 1 and lot["sell_order"] is None
+
+
+def test_shadow_time_exit_at_90_min_on_a_three_hour_lot(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    lot["window_h"] = 3.0
+    o = opened_at(lot)
+    quote_at(api, lot["symbol"], 4.55)
+    t.manage(o + timedelta(minutes=60), SESSION)
+    assert "shadow_time" not in lot
+    t.manage(o + timedelta(minutes=90), SESSION)
+    assert lot["shadow_time"]["minutes"] == 90.0
+    assert "halfway (90 min)" in t.said[-1]
+
+
+def test_shadow_time_exit_missed_while_down_is_not_guessed(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    quote_at(api, lot["symbol"], 4.32)
+    t.manage(opened_at(lot) + timedelta(minutes=45), SESSION)               # first look 15 min late
+    assert lot["shadow_time"]["missed"] is True and "pnl" not in lot["shadow_time"]
+    assert not any("shadow time exit" in s for s in t.said)
+
+
+def test_no_shadow_time_exit_when_the_target_came_first(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    quote_at(api, lot["symbol"], 4.65)
+    t.manage(opened_at(lot) + timedelta(minutes=10), SESSION)
+    api.fill(api.last()["id"], 4.64)
+    t.manage(opened_at(lot) + timedelta(minutes=11), SESSION)
+    t.manage(opened_at(lot) + timedelta(minutes=31), SESSION)
+    assert lot["status"] == "closed" and "shadow_time" not in lot
+
+
+def test_shadow_time_exit_waits_for_a_bid(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    api.bid = 0
+    t.manage(opened_at(lot) + timedelta(minutes=30), SESSION)
+    assert "shadow_time" not in lot
+    quote_at(api, lot["symbol"], 4.40)
+    t.manage(opened_at(lot) + timedelta(minutes=33), SESSION)
+    assert lot["shadow_time"]["minutes"] == 33.0
+
+
+# -- shadow cost cap -------------------------------------------------------------
+
+def test_cost_cap_logs_what_4k_would_have_bought(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)                                             # 9 x 4.50 = $4,050
+    assert lot["shadow_cap"] == {"cap": 4000.0, "qty": 8, "of": 9, "cost": 4050.0}
+    bought = [s for s in t.said if "bought 9" in s][-1]
+    assert bought.endswith(" · cost cap $4,000: would have bought 8, not 9 (logged only)")
+    assert lot["size"] == 9 and lot["qty"] == 9                             # the real size is unchanged
+
+
+def test_cost_cap_silent_under_the_cap_and_on_iso(trader, tmp_path):
+    t, api, state = trader
+    t.kelly["frac"] = 0.25                                                  # 4 x 4.50 = $1,800
+    lot = opened(t, api, state)
+    assert "shadow_cap" not in lot and "cost cap" not in [s for s in t.said if "bought" in s][-1]
+    api2 = FakeAlpaca()
+    st2 = T.State(tmp_path / "s2.json", tmp_path / "e2.jsonl")
+    t2 = T.Trader(api2, st2, alert_dir=tmp_path, kelly_frac=0.5, long_dte=99, **LEGACY)
+    t2.said = []
+    t2.poster = FakePoster(t2.said)
+    iso = opened(t2, api2, st2, tradeType="ISO")
+    assert "shadow_cap" not in iso
+
+
+def test_cost_cap_never_below_one_contract():
+    class S:
+        def event(self, *a, **k):
+            pass
+    t = T.Trader.__new__(T.Trader)
+    t.state = S()
+    lot = {"route": "AUTO", "id": "x", "symbol": "X"}
+    assert t._shadow_cap(lot, 1, 55.0) == "" and "shadow_cap" not in lot   # 1 at $5,500: the cap cannot go lower
+    lot2 = {"route": "AUTO", "id": "y", "symbol": "Y"}
+    note = t._shadow_cap(lot2, 3, 55.0)
+    assert lot2["shadow_cap"]["qty"] == 1 and "would have bought 1, not 3" in note
+
+
+# -- shadow exits in the close summary -------------------------------------------
+
+def test_summary_nets_the_shadow_stop_against_the_real_band_exit(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    stop_polls(t, api, lot, 4.14, NOW + timedelta(minutes=5))              # shadow: -324
+    quote_at(api, lot["symbol"], 3.80)
+    t.manage(NOW + timedelta(minutes=61), SESSION)                          # real: band
+    api.fill(api.last()["id"], 3.80)
+    t.manage(NOW + timedelta(minutes=62), SESSION)
+    assert lot["status"] == "closed" and lot["pnl"] == pytest.approx(-630.0)
+    text = t.daily_summary(SESSION, post=False)
+    line = [l for l in text.splitlines() if l.startswith("shadow exits:")]
+    assert line == ["shadow exits: stop 1/1 fired · saved $306 / cost $0 (net +306) · "
+                    "cost cap $4,000 on 1: saved $70"]
+    assert text.splitlines()[-1].startswith("since start:")
+
+
+def fake_lot(i, pnl, cost_qty=1, price=10.0, **extra):
+    sell = price + pnl / (cost_qty * 100)
+    lot = {"id": f"lot{i}", "symbol": f"S{i}", "ticker": f"T{i}", "strike": 100.0 + i, "right": "CALL",
+           "expiry": "2026-12-18", "route": "AUTO", "status": "closed", "entry_session": SESSION,
+           "exit_session": SESSION, "pnl": pnl, "target_pct": 0.05, "size": cost_qty, "qty": 0,
+           "fills": [{"leg": "in", "side": "buy", "qty": cost_qty, "price": price, "session": SESSION},
+                     {"leg": "x1", "side": "sell", "qty": cost_qty, "price": sell, "session": SESSION,
+                      "why": "target"}]}
+    lot.update(extra)
+    return lot
+
+
+def test_shadow_exits_line_saved_and_cost_both_counted(trader):
+    t, api, state = trader
+    state.lots.clear()
+    state.lots.update({
+        "w": fake_lot(1, 200.0, shadow_stop={"status": "fired", "pnl": -300.0},
+                      shadow_time={"gain": 0.01, "pnl": 50.0}),
+        "l": fake_lot(2, -800.0, shadow_stop={"status": "fired", "pnl": -400.0},
+                      shadow_time={"gain": -0.02, "pnl": -100.0}),
+        "q": fake_lot(3, 100.0, shadow_stop={"status": "watching"}, shadow_time={"missed": True}),
+    })
+    assert t.shadow_exits_line(SESSION) == (
+        "shadow exits: stop 2/3 fired · saved $400 / cost $500 (net -100) · "
+        "halfway exit 2 reached: all saved $550, only the 1 red saved $700\n")
+
+
+def test_shadow_exits_line_quiet_without_auto_lots_and_survives_bad_data(trader):
+    t, api, state = trader
+    state.lots.clear()
+    assert t.shadow_exits_line(SESSION) == ""
+    state.lots["bad"] = fake_lot(1, 10.0, shadow_stop={"status": "fired"})   # no pnl recorded
+    assert t.shadow_exits_line(SESSION) == ""                               # logged, summary stands
+    state.lots["bad"] = fake_lot(1, 10.0)
+    assert t.shadow_exits_line(SESSION) == "shadow exits: stop 0/1 fired\n"
+
+
+# -- stop replay and the extremes post ---------------------------------------------
+
+def replay_lots():
+    w = fake_lot(1, 345.0, cost_qty=2, price=20.75, target_pct=0.078, min_gain=-0.14, max_gain=0.083)
+    l = fake_lot(2, -820.0, cost_qty=4, price=9.45, target_pct=0.0575, min_gain=-0.22, max_gain=0.01)
+    blind = fake_lot(3, 50.0)                                               # no recorded low
+    return [w, l, blind]
+
+
+def test_stop_replay_on_the_december_shapes():
+    rows, missing = T.stop_replay(replay_lots())
+    by = {r["label"]: r for r in rows}
+    assert missing == 1 and by["2x target"]["n"] == 2
+    assert by["2x target"]["actual"] == pytest.approx(-475.0)
+    # 1.5x: the MU-put winner (-14 % low, stop -11.7 %) is stopped, the MSFT loser too
+    assert by["1.5x target"]["total"] == pytest.approx(-(0.117 + 0.01) * 4150 - (0.08625 + 0.01) * 3780, abs=0.01)
+    assert by["1.5x target"]["winners_stopped"] == 1
+    # 2x: the winner survives (stop -15.6 %), MSFT stops at -11.5 %
+    assert by["2x target"]["total"] == pytest.approx(345.0 - 0.125 * 3780)
+    assert by["2x target"]["winners_stopped"] == 0 and by["2x target"]["stopped"] == 1
+    assert by["2x target"]["saved"] == pytest.approx(820 - 472.5)
+    assert by["-15%"]["total"] == pytest.approx(345.0 - 0.16 * 3780)
+    assert by["-8%"]["stopped"] == 2 and by["-8%"]["cost"] == pytest.approx(345 + 0.09 * 4150)
+
+
+def test_stop_replay_skips_iso_open_and_unbought_lots():
+    lots = replay_lots()
+    lots.append(fake_lot(4, -999.0, route="ISO", min_gain=-0.5))
+    lots.append(fake_lot(5, -999.0, status="open", min_gain=-0.5))
+    unbought = fake_lot(6, 0.0, min_gain=-0.5)
+    unbought["fills"] = []
+    lots.append(unbought)
+    rows, missing = T.stop_replay(lots)
+    assert rows[0]["n"] == 2 and missing == 1
+
+
+def test_extremes_rows_and_text():
+    lots = replay_lots()
+    lots[0].update(opened_at="2026-12-15T12:18:00-05:00", min_gain_at="2026-12-15T13:05:30-05:00")
+    rows = T.extremes_rows(lots)
+    assert [r["lot"] for r in rows] == ["T1 101C 12-18", "T2 102C 12-18", "T3 103C 12-18"]
+    assert rows[0]["low_min"] == 48 and rows[0]["cost"] == 4150.0 and rows[0]["entry"] == 20.75
+    assert rows[0]["ret"] == pytest.approx(345 / 4150) and rows[1]["low_min"] is None
+    msgs = T.extremes_text(lots)
+    assert len(msgs) == 2 and msgs[0].startswith("📈 paper · every lot's lowest and highest bid in the hold (1/1)")
+    assert "  -14.0%   48" in msgs[0] and "+8.3%" in msgs[0]
+    assert msgs[1].startswith("🧪 paper · stop replay on 2 closed AUTO lots (real total -475)")
+    assert "1 closed AUTO lot(s) have no recorded low" in msgs[1]
+
+
+def test_extremes_text_chunks_a_long_book():
+    lots = [fake_lot(i, 10.0 * (i % 3 - 1), min_gain=-0.01 * (i % 7)) for i in range(65)]
+    msgs = T.extremes_text(lots)
+    assert len(msgs) == 4
+    assert [m.split("\n")[0][-5:] for m in msgs[:3]] == ["(1/3)", "(2/3)", "(3/3)"]
+    assert msgs[0].count("\n") == 30 + 3 and msgs[2].count("\n") == 5 + 3
+    assert all(len(m) < 4000 for m in msgs)
+
+
+def test_extremes_text_with_no_lots():
+    msgs = T.extremes_text([])
+    assert len(msgs) == 1 and "no lots with fills" in msgs[0]
+
+
+def test_post_extremes_once_even_if_slack_fails(trader):
+    t, api, state = trader
+    state.lots.clear()
+    state.lots.update({l["id"]: l for l in replay_lots()})
+    assert t.post_extremes() == 2 and t.said[-1].startswith("🧪 paper · stop replay")
+    assert state.meta["extremes_posted"]
+    assert t.post_extremes() == 0                                           # never twice
+    reloaded = T.State(state.path, state.events)
+    assert reloaded.meta.get("extremes_posted")                            # saved before posting
+    state.meta.pop("extremes_posted")
+
+    class Broken:
+        def post(self, *a, **k):
+            raise RuntimeError("slack down")
+    t.poster = Broken()
+    t.post_extremes()                                                       # say() swallows the failure
+    assert state.meta["extremes_posted"] and t.post_extremes() == 0
+
+
+def test_extremes_report_reads_and_never_writes(trader, capsys):
+    t, api, state = trader
+    state.lots.clear()
+    state.lots.update({l["id"]: l for l in replay_lots()})
+    state.save()
+    before = state.path.read_bytes()
+    assert T.extremes_report(state.path) == 0
+    out = capsys.readouterr().out
+    assert "stop replay on 2 closed AUTO lots" in out and "T1 101C 12-18" in out
+    assert state.path.read_bytes() == before
+    assert T.extremes_report(state.path.with_name("nope.json")) == 1
+
+
+def test_legacy_state_without_any_new_field_loads_and_trades(trader):
+    t, api, state = trader
+    lot = opened(t, api, state)
+    for k in ("shadow_stop", "shadow_time", "shadow_cap", "extra_seen"):
+        lot.pop(k, None)
+    state.save()
+    st2 = T.State(state.path, state.events)
+    t2 = T.Trader(api, st2, alert_dir=t.alert_dir, kelly_frac=0.5, long_dte=99, **LEGACY)
+    t2.said = []
+    t2.poster = FakePoster(t2.said)
+    quote_at(api, lot["symbol"], 4.65)
+    t2.manage(NOW + timedelta(minutes=2), SESSION)
+    assert "target +3.0%" in st2.lots[SID]["sell_order"]["why"]
+
+
+def test_cli_lists_extremes():
+    import subprocess, sys
+    out = subprocess.run([sys.executable, str(Path(T.__file__)), "--help"], capture_output=True, text=True)
+    assert "extremes" in out.stdout

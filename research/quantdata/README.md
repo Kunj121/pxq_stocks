@@ -525,6 +525,15 @@ fills, sells and button answers sit in the alert's thread, while the close
 summary and book-wide warnings stay in the channel. With only a webhook there is
 no ts, and the trader's lines post top-level as before.
 
+Since 2026-12-16 a lot sells at most what its own fills bought, whatever the
+account holds (the MU 662.5C bug booked +4,010 for a +205 trade), and reads only
+its own orders when it reconciles. Three loss rules are **logged on every AUTO
+lot, never traded**: a stop at 2x the lot's target confirmed over two polls (🔸
+in the thread), a time exit halfway through the window (⏱), and a $4,000 cost
+cap (on the bought line); the close summary nets each against the real P&L. The
+first start after that deploy posts every lot's lowest/highest bid and a replay
+of seven stops (`paper_trader.py extremes` prints the same from a state.json).
+
 ---
 
 ## Watchlist news scores
