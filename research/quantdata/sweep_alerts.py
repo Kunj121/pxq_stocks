@@ -150,9 +150,10 @@ ISO_MONITOR_IDS = ("U0CPV3VUT0S",)
 ALERT_DIR = ROOT / "data" / "sweep_alerts"
 
 MARKET_OPEN, MARKET_CLOSE = "09:30", "16:00"
-# Feed alarm (2026-12-21): the feed went quiet from 12-16 09:37 to 12-21 with the unit
-# "active" and the watchdog silent, because every failed poll was only printed to the
-# journal and retried. A failing feed now says so in the channel (`FeedHealth`).
+# Feed alarm (2026-12-21): failed polls were only printed to the journal and retried, so
+# a dead feed would look exactly like a quiet one in the channel. Built after 12-17/12-18
+# passed with no alerts; that turned out to be nothing passing the screen (the feed was
+# fine), but the gap was real. A failing or empty feed now says so (`FeedHealth`).
 FEED_ALARM_AFTER = 5 * 60      # seconds of failed polls before the channel hears
 FEED_ALARM_REPEAT = 60 * 60    # and again this often while it lasts
 FEED_EMPTY_AFTER = 60 * 60     # an answering feed with no prints at all for this long

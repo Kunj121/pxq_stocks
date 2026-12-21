@@ -1144,7 +1144,7 @@ def test_trader_reads_the_ts_the_alerter_wrote(tmp_path, monkeypatch):
     assert P.thread_of(rows["old"]) is None
 
 
-# --- feed alarm (2026-12-21: three silent days with no alerts and no word why) ---
+# --- feed alarm (2026-12-21): a failing or empty feed must say so in the channel ---
 
 def _t(hhmm, day="2026-12-21"):
     return pd.Timestamp(f"{day} {hhmm}", tz="America/New_York")
