@@ -1338,7 +1338,182 @@ def test_poll_reports_the_raw_flow_count_even_when_nothing_passes(monkeypatch):
                                              print_row(id="p3", premium=1.0)))
     stats = {}
     A.poll("2026-09-22", {"p1", "p2"}, 1_000_000, stats=stats)
-    assert stats == {"flow": 3}
+    assert stats["flow"] == 3 and len(stats["frame"]) == 3
+    assert stats["screen"]["premium_floor"] == 1_000_000
     monkeypatch.setattr(A.F, "sweeps", lambda *a, **k: pd.DataFrame())
     A.poll("2026-09-22", set(), 1_000_000, stats=stats)
-    assert stats == {"flow": 0}
+    assert stats["flow"] == 0
+
+
+# --- close summary on a zero-alert day (2026-12-21) ---
+
+LIVE = dict(premium_floor=1_000_000, dte_band=(0.0, 14.0), iso_dte_max=60.0, min_oi=2,
+            exclude_tickers=("SNDK",), sides=("ASK", "ABOVE_ASK"),
+            trade_types=("AUTO", "ISO", "AUCT", "M2S_AUTO", "AUCT_ISO"))
+
+
+def _quiet_day():
+    """Dec 17 in miniature: big MSFT ISO calls just past the ISO cap, COB spreads,
+    a fund, a bid-side print, and small stuff under the floor."""
+    return A.prepare(flow(
+        print_row(id="m1", ticker="MSFT", strikePrice=480.0, expirationDate="2027-02-19",
+                  dte=64, premium=14_000_000.0),
+        print_row(id="m2", ticker="MSFT", strikePrice=480.0, expirationDate="2027-02-19",
+                  dte=64, premium=12_000_000.0),
+        print_row(id="c1", ticker="AAPL", tradeType="MULTI_AUTO_COB", dte=5, premium=30_000_000.0),
+        print_row(id="f1", ticker="SPY", isETF=True, dte=3, premium=20_000_000.0),
+        print_row(id="b1", ticker="TSLA", tradeSideCode="BID", contractType="PUT", dte=4,
+                  strikePrice=300.0, expirationDate="2026-09-25", premium=2_000_000.0),
+        print_row(id="a1", ticker="AMD", tradeType="AUTO", dte=30, premium=3_000_000.0),
+        print_row(id="s1", ticker="NVDA", premium=400_000.0, dte=3),
+    ))
+
+
+def test_gates_and_screen_agree():
+    f = _quiet_day()
+    g = pd.DataFrame(A.gates(f, **LIVE), index=f.index)
+    assert list(f[g.all(axis=1)]["id"]) == list(A.screen(f, **LIVE)["id"]) == []
+
+
+def test_day_summary_counts_and_names_the_closest_misses():
+    text = A.day_summary("2026-12-17", _quiet_day(), LIVE, 0, as_of=_t("15:59", "2026-12-17"))
+    head, label, *closest = text.split("\n")
+    assert label == "closest misses:"
+    assert head.startswith("📭 alerter · 2026-12-17 close · 0 alerts · 6 sweeps ≥ $1M on the tape "
+                           "(feed as of 15:59 ET), 0 passed the screen · blocked by: ")
+    assert "days to expiry 3" in head          # MSFT x2 and AMD
+    assert "trade type 1" in head and "fund/ETF 1" in head and "side 1" in head
+    assert "premium" not in head                # under-floor prints are not counted at all
+    # structural misses (COB, fund) are not near misses; MSFT's two prints are summed
+    assert closest[0] == ("• MSFT 480C 2027-02-19 · $26.0M in 2 prints · "
+                          "missed on 64 dte (cap 60)")
+    assert "AMD" in closest[1] and "30 dte (cap 14)" in closest[1]
+    assert "TSLA" in closest[2] and "side BID" in closest[2]
+    assert len(closest) == 3 and not any("AAPL" in c or "SPY" in c for c in closest)
+
+
+def test_day_summary_top_limits_the_list():
+    text = A.day_summary("2026-12-17", _quiet_day(), LIVE, 0, top=1)
+    assert text.count("\n") == 2 and "• MSFT" in text
+
+
+def test_day_summary_two_gate_misses_are_not_near():
+    f = A.prepare(flow(print_row(id="x", dte=64, tradeSideCode="BID", premium=5e6)))
+    text = A.day_summary("2026-12-17", f, LIVE, 0)
+    assert "closest" not in text and "days to expiry 1" in text and "side 1" in text
+
+
+def test_day_summary_says_when_nothing_was_over_the_floor_or_no_poll_worked():
+    small = A.prepare(flow(print_row(id="s", premium=2e5)))
+    assert A.day_summary("2026-12-17", small, LIVE, 0).endswith("the feed carried 1 sweeps, none ≥ $1M")
+    assert "no successful poll today" in A.day_summary("2026-12-17", None, LIVE, 0)
+
+
+def test_day_summary_flags_prints_that_passed_but_were_not_alerted():
+    f = A.prepare(flow(print_row(id="ok", dte=5)))
+    assert "1 passed the screen (dropped by the flow-history filter)" in A.day_summary(
+        "2026-12-17", f, LIVE, 0)
+
+
+def _close_loop(monkeypatch, tmp_path, poster, frames, times):
+    """run() at the given ET times; `frames` maps a time to what the feed returns (an
+    exception, or a prepared frame), market open 09:30-16:00."""
+    import execution.slack as S
+    monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
+    monkeypatch.setattr(S, "Slack", lambda *a, **k: poster)
+    clock = {"i": 0}
+    stamps = [_t(t) if " " not in t else pd.Timestamp(t, tz="America/New_York") for t in times]
+    monkeypatch.setattr(A, "now_et", lambda: stamps[clock["i"]])
+    monkeypatch.setattr(A, "session_today", lambda: stamps[0].strftime("%Y-%m-%d"))
+    monkeypatch.setattr(A, "market_is_open",
+                        lambda now=None: "09:30" <= now.strftime("%H:%M") < "16:00")
+    f = {"frame": None}
+
+    def sweeps(*a, **k):
+        item = frames[times[clock["i"]]]
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    monkeypatch.setattr(A.F, "sweeps", sweeps)
+
+    def sleep(_):
+        clock["i"] += 1
+        if clock["i"] >= len(stamps):
+            raise _Stop
+
+    monkeypatch.setattr(A.time, "sleep", sleep)
+    with pytest.raises(_Stop):
+        A.run(once=False, backfill=True, lookback=0, interval=60, **{
+            k: v for k, v in LIVE.items() if k not in ("dte_band", "exclude_tickers")},
+            dte_band=LIVE["dte_band"], exclude_tickers=LIVE["exclude_tickers"])
+
+
+def _raw_quiet_day():
+    return flow(*[print_row(**{k: v for k, v in r.items() if k in print_row()})
+                  for r in _quiet_day().to_dict("records")])
+
+
+def test_quiet_day_posts_one_summary_after_the_close(tmp_path, monkeypatch):
+    p = TokenPoster()
+    day = _raw_quiet_day()
+    _close_loop(monkeypatch, tmp_path, p, {"15:58": day, "15:59": day},
+                ["15:58", "15:59", "16:00", "16:01", "16:02"])
+    assert len(p.calls) == 1
+    assert p.calls[0]["text"].startswith("📭 alerter · 2026-12-21 close · 0 alerts · 6 sweeps")
+    assert "(feed as of 15:59 ET)" in p.calls[0]["text"] and "MSFT 480C" in p.calls[0]["text"]
+
+
+def test_a_day_with_alerts_gets_no_summary(tmp_path, monkeypatch):
+    p = TokenPoster()
+    day = flow(print_row(id="go", dte=5, ts=pd.Timestamp("2026-12-21 15:00", tz="America/New_York")))
+    _close_loop(monkeypatch, tmp_path, p, {"15:59": day}, ["15:59", "16:00", "16:01"])
+    assert len(p.calls) == 1 and "📭" not in p.calls[0]["text"]
+
+
+def test_no_summary_without_a_poll_this_session(tmp_path, monkeypatch):
+    p = TokenPoster()
+    _close_loop(monkeypatch, tmp_path, p, {}, ["16:05", "16:06", "08:00"])
+    assert p.calls == []
+
+
+def test_restart_after_alerts_does_not_call_the_day_quiet(tmp_path, monkeypatch):
+    monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
+    A.append_ledger("2026-12-21", A.post_alerts(TokenPoster(), A.screen(flow(print_row(id="x")))))
+    p = TokenPoster()
+    _close_loop(monkeypatch, tmp_path, p, {"15:59": _raw_quiet_day()}, ["15:59", "16:00"])
+    assert p.calls == []
+
+
+def test_summary_failure_still_posts_a_line_and_the_loop_goes_on(tmp_path, monkeypatch):
+    p = TokenPoster()
+    def broken(*a, **k):
+        raise KeyError("premium")
+    monkeypatch.setattr(A, "day_summary", broken)
+    _close_loop(monkeypatch, tmp_path, p, {"15:59": _raw_quiet_day()}, ["15:59", "16:00", "16:01"])
+    assert len(p.calls) == 1 and "summary failed" in p.calls[0]["text"]
+
+
+def test_close_summary_slack_failure_never_raises(tmp_path, monkeypatch):
+    p = TokenPoster(fail_on={1})
+    _close_loop(monkeypatch, tmp_path, p, {"15:59": _raw_quiet_day()}, ["15:59", "16:00", "16:01"])
+    assert len(p.calls) == 1
+
+
+def test_summary_resets_for_the_next_session(tmp_path, monkeypatch):
+    p = TokenPoster()
+    day = _raw_quiet_day()
+    _close_loop(monkeypatch, tmp_path, p,
+                {"15:59": day, "2026-12-22 15:59": day},
+                ["15:59", "16:00", "2026-12-22 09:00", "2026-12-22 15:59", "2026-12-22 16:00"])
+    assert [c["text"][:30] for c in p.calls] == ["📭 alerter · 2026-12-21 close ·",
+                                                 "📭 alerter · 2026-12-22 close ·"]
+
+
+def test_a_cold_start_backlog_alone_still_counts_as_a_quiet_day(tmp_path, monkeypatch):
+    # backlog rows are in the ledger without a Slack ts: they were never posted
+    monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
+    A.append_ledger("2026-12-21", A.screen(flow(print_row(id="early"))))
+    p = TokenPoster()
+    _close_loop(monkeypatch, tmp_path, p, {"15:59": _raw_quiet_day()}, ["15:59", "16:00"])
+    assert len(p.calls) == 1 and p.calls[0]["text"].startswith("📭")

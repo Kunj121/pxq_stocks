@@ -360,6 +360,110 @@ class FeedHealth:
                       f"a market holiday, or a feed or subscription problem")
 
 
+GATE_LABELS = {"premium": "premium", "delta": "delta", "direction": "no direction",
+               "dte": "days to expiry", "zero_oi": "zero OI", "vol_oi": "vol/OI",
+               "min_oi": "OI", "call_side": "call side", "contract": "call/put",
+               "side": "side", "trade_type": "trade type", "expiry": "expiry",
+               "signal_time": "time", "fund": "fund/ETF", "ticker": "excluded ticker"}
+
+
+def _miss_detail(row, gate: str, kw: dict) -> str:
+    """What the one failed gate saw, against its limit."""
+    if gate == "dte":
+        lo, hi = kw.get("dte_band", (0.0, float("inf")))
+        iso = kw.get("iso_dte_max")
+        cap = iso if (iso is not None and row["tradeType"] == "ISO") else hi
+        return f"{row['dte']:.0f} dte (cap {cap:g})" if row["dte"] > cap else f"{row['dte']:.0f} dte (min {lo:g})"
+    if gate == "delta":
+        lo, hi = kw.get("delta_band", (DELTA_MIN, DELTA_MAX))
+        return f"Δ {row['absdelta']:.2f} (band {lo:g}-{hi:g})"
+    if gate == "vol_oi":
+        return f"vol/OI {row['vol_oi']:.1f} (min {kw.get('min_vol_oi'):g})"
+    if gate == "min_oi":
+        return f"OI {row['openInterest']:.0f} (min {kw.get('min_oi')})"
+    if gate in ("side", "call_side"):
+        return f"side {row['tradeSideCode']}"
+    if gate == "contract":
+        return f"{row['contractType'].lower()}s off"
+    if gate == "expiry":
+        return f"expiry {row['expirationDate']} outside the window"
+    return GATE_LABELS.get(gate, gate)
+
+
+def day_summary(session: str, frame: pd.DataFrame | None, screen_kw: dict, alerted: int,
+                as_of: pd.Timestamp | None = None, top: int = 3) -> str:
+    """One line for the close of a day with no alerts, so a quiet channel is never
+    ambiguous: how many prints over the alert floor the feed carried, what blocked them,
+    and the biggest near misses (one gate away, by premium, a contract's prints summed).
+
+    "Blocked by" counts a print once per gate it fails, so the counts can add to more
+    than the total. Structural gates (trade type, funds, excluded tickers, zero OI, no
+    direction) block but are never near misses: they are choices about what kind of
+    print alerts, not about how close it came."""
+    kw = dict(screen_kw)
+    floor = kw.get("premium_floor", PREMIUM_FLOOR)
+    head = f"📭 alerter · {session} close · {alerted} alerts"
+    if frame is None:
+        return f"{head} · no successful poll today, nothing to summarise"
+    when = f" (feed as of {as_of:%H:%M} ET)" if as_of is not None else ""
+    big = frame[frame["premium"] >= floor] if len(frame) else frame
+    if not len(big):
+        return (f"{head} · the feed carried {len(frame):,} sweeps, none ≥ ${floor / 1e6:g}M"
+                f"{when}")
+    g = pd.DataFrame(gates(big, **kw), index=big.index)
+    passed = int(g.all(axis=1).sum())
+    blocked = (~g).sum().sort_values(ascending=False)
+    blocked = blocked[blocked > 0]
+    parts = [f"{GATE_LABELS.get(k, k)} {v:,}" for k, v in blocked.items()]
+    line = (f"{head} · {len(big):,} sweeps ≥ ${floor / 1e6:g}M on the tape{when}, "
+            f"{passed} passed the screen")
+    if passed:
+        line += " (dropped by the flow-history filter)"
+    if parts:
+        line += " · blocked by: " + " · ".join(parts)
+    fails = (~g).sum(axis=1)
+    one = big[fails == 1]
+    if len(one):
+        gate = (~g.loc[one.index]).idxmax(axis=1)
+        one = one.assign(_gate=gate)
+        one = one[~one["_gate"].isin(STRUCTURAL_GATES)]
+    near = []
+    if len(one):
+        grp = (one.groupby(["ticker", "contractType", "strikePrice", "expirationDate", "_gate"],
+                           sort=False)
+                  .agg(premium=("premium", "sum"), n=("premium", "size"),
+                       first=("ts", "min"))
+                  .sort_values("premium", ascending=False).head(top))
+        for (tk, ct, k, exp, gate), r in grp.iterrows():
+            sample = one[(one["ticker"] == tk) & (one["contractType"] == ct)
+                         & (one["strikePrice"] == k) & (one["expirationDate"] == exp)].iloc[0]
+            prints = f"{r['n']} prints" if r["n"] > 1 else "1 print"
+            near.append(f"{tk} {k:g}{ct[0]} {exp} · ${r['premium'] / 1e6:.1f}M in {prints} · "
+                        f"missed on {_miss_detail(sample, gate, kw)}")
+    if near:
+        line += "\nclosest misses:\n" + "\n".join(f"• {n}" for n in near)
+    return line
+
+
+
+def _alerted(ledger: pd.DataFrame) -> int:
+    """Alerts already posted this session, by the ledger: a cold-start backlog row is
+    in the ledger too, but was never posted and so has no Slack ts."""
+    return int(ledger["slack_ts"].notna().sum()) if "slack_ts" in ledger.columns else 0
+
+
+def post_close_summary(poster, text: str) -> None:
+    """The close line. Never raises: it is the last thing a session does, and a Slack
+    failure here must not take the next session's alerts with it."""
+    print(f"\n{text}\n", file=sys.stderr)
+    if not poster:
+        return
+    try:
+        post_alert(poster, text)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  slack: close summary not sent ({exc})", file=sys.stderr)
+
+
 def append_ledger(session: str, rows: pd.DataFrame) -> None:
     ALERT_DIR.mkdir(parents=True, exist_ok=True)
     keep = [c for c in LEDGER_COLUMNS if c in rows.columns]
@@ -498,51 +602,88 @@ def screen(flow: pd.DataFrame, premium_floor: float = PREMIUM_FLOOR,
         return flow
     if "direction" not in flow.columns:
         flow = prepare(flow)
+    hit = pd.concat(gates(flow, premium_floor=premium_floor, delta_band=delta_band,
+                          dte_band=dte_band, iso_dte_max=iso_dte_max, min_vol_oi=min_vol_oi,
+                          min_oi=min_oi, call_side=call_side, contract_types=contract_types,
+                          sides=sides, trade_types=trade_types, expiry_min=expiry_min,
+                          expiry_max=expiry_max, signal_min=signal_min, signal_max=signal_max,
+                          exclude_funds=exclude_funds, exclude_tickers=exclude_tickers),
+                    axis=1).all(axis=1)
+    return flow[hit].sort_values("ts").reset_index(drop=True)
 
+
+#: Gates a print can fail that are a choice about *what kind* of print alerts, not how
+#: close it came: a near miss on one of these is not a near miss (day_summary).
+STRUCTURAL_GATES = ("direction", "zero_oi", "trade_type", "fund", "ticker", "signal_time")
+
+
+def gates(flow: pd.DataFrame, premium_floor: float = PREMIUM_FLOOR,
+          delta_band: tuple[float, float] = (DELTA_MIN, DELTA_MAX),
+          dte_band: tuple[float, float] = (0.0, float("inf")),
+          iso_dte_max: float | None = None,
+          min_vol_oi: float = 0.0, min_oi: int = 0,
+          call_side: str = "any",
+          contract_types: tuple[str, ...] = (),
+          sides: tuple[str, ...] = (),
+          trade_types: tuple[str, ...] = (),
+          expiry_min: str | None = None, expiry_max: str | None = None,
+          signal_min: str | None = None, signal_max: str | None = None,
+          exclude_funds: bool = True,
+          exclude_tickers: tuple[str, ...] = ()) -> dict[str, pd.Series]:
+    """`screen`'s gates by name, each a boolean Series (True = passes). A print alerts
+    when it passes all of them; `screen` is exactly that, so the close summary's
+    "blocked by" counts are the screen itself rather than a copy of it. Only the gates
+    a deployment switched on are present. `flow` must already be `prepare`d."""
+    if call_side not in CALL_SIDES:
+        raise ValueError(f"call_side must be one of {sorted(CALL_SIDES)}")
     lo, hi = delta_band
     dte_lo, dte_hi = dte_band
     if iso_dte_max is not None:
         dte_hi = flow["tradeType"].eq("ISO").map({True: iso_dte_max, False: dte_hi})
-    hit = ((flow["premium"] >= premium_floor)
-           & flow["absdelta"].between(lo, hi)
-           & flow["direction"].notna()
-           & flow["dte"].ge(dte_lo) & flow["dte"].le(dte_hi)
-           # The zero-OI gate. Unconditional, and not the same test as the
-           # floor below: a null here is unknown and passes, where a literal
-           # zero never does.
-           & (flow["openInterest"].fillna(-1) != 0))
+    g = {"premium": flow["premium"] >= premium_floor,
+         "delta": flow["absdelta"].between(lo, hi),
+         "direction": flow["direction"].notna(),
+         "dte": flow["dte"].ge(dte_lo) & flow["dte"].le(dte_hi),
+         # The zero-OI gate. Unconditional, and not the same test as the
+         # floor below: a null here is unknown and passes, where a literal
+         # zero never does.
+         "zero_oi": flow["openInterest"].fillna(-1) != 0}
     if min_vol_oi > 0:
-        hit &= flow["vol_oi"] >= min_vol_oi
+        g["vol_oi"] = flow["vol_oi"] >= min_vol_oi
     if min_oi > 0:
         # A null open interest is unknown, not zero, so it is not silently
         # treated as failing a floor it was never measured against.
-        hit &= flow["openInterest"].fillna(min_oi) >= min_oi
-    if call_side not in CALL_SIDES:
-        raise ValueError(f"call_side must be one of {sorted(CALL_SIDES)}")
+        g["min_oi"] = flow["openInterest"].fillna(min_oi) >= min_oi
     allowed = CALL_SIDES[call_side]
     if allowed:
         is_call = flow["contractType"] == "CALL"
-        hit &= ~is_call | (flow["tradeSideCode"].isin(allowed)
-                           & (flow["direction"] == "BULL"))
+        g["call_side"] = ~is_call | (flow["tradeSideCode"].isin(allowed)
+                                     & (flow["direction"] == "BULL"))
     if contract_types:
-        hit &= flow["contractType"].isin(contract_types)
+        g["contract"] = flow["contractType"].isin(contract_types)
     if sides:
-        hit &= flow["tradeSideCode"].isin(sides)
+        g["side"] = flow["tradeSideCode"].isin(sides)
     if trade_types:
-        hit &= flow["tradeType"].isin(trade_types)
-    if expiry_min:
-        hit &= flow["expirationDate"] >= expiry_min
-    if expiry_max:
-        hit &= flow["expirationDate"] <= expiry_max
-    if signal_min:
-        hit &= flow["ts"] >= _et(signal_min)
-    if signal_max:
-        hit &= flow["ts"] <= _et(signal_max, end_of_day=True)
+        g["trade_type"] = flow["tradeType"].isin(trade_types)
+    if expiry_min or expiry_max:
+        e = pd.Series(True, index=flow.index)
+        if expiry_min:
+            e &= flow["expirationDate"] >= expiry_min
+        if expiry_max:
+            e &= flow["expirationDate"] <= expiry_max
+        g["expiry"] = e
+    if signal_min or signal_max:
+        t = pd.Series(True, index=flow.index)
+        if signal_min:
+            t &= flow["ts"] >= _et(signal_min)
+        if signal_max:
+            t &= flow["ts"] <= _et(signal_max, end_of_day=True)
+        g["signal_time"] = t
     if exclude_funds:
-        hit &= ~D.is_fund(flow)
+        g["fund"] = ~D.is_fund(flow)
     if exclude_tickers:
-        hit &= ~flow["ticker"].isin(exclude_tickers)
-    return flow[hit].sort_values("ts").reset_index(drop=True)
+        g["ticker"] = ~flow["ticker"].isin(exclude_tickers)
+    return {k: v.fillna(False).astype(bool) if v.dtype == object else v for k, v in g.items()}
 
 
 #: Strike proximity counted as "the same neighbourhood", as a fraction of the
@@ -876,6 +1017,9 @@ def poll(session: str, seen: set[str], premium_floor: float,
                             **GOLDEN_MODES[golden]))
     if stats is not None:
         stats["flow"] = len(flow)
+        stats["frame"] = flow       # the whole session so far: the close summary reads it
+        stats["screen"] = dict(premium_floor=premium_floor, exclude_tickers=exclude_tickers,
+                               **screen_kw)
     if not len(flow):
         return pd.DataFrame()
 
@@ -979,6 +1123,11 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
     ctx = load_context(session)
 
     health = FeedHealth(poster)
+    # Close summary (2026-12-21): on a day with no alerts, one line at the close with what
+    # the screen saw, so "nothing qualified" and "something is wrong" look different.
+    alerted_today = _alerted(ledger)
+    last_ok: tuple[dict, pd.Timestamp] | None = None   # the session's last good poll
+    summarised = False
     pending_cold = False
     if cold and not backfill:
         # Record the backlog as seen without posting it. Wanting to know about
@@ -1003,6 +1152,7 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
         if now.strftime("%Y-%m-%d") != session:
             session = now.strftime("%Y-%m-%d")     # rolled past midnight
             seen, cold = set(load_ledger(session)["id"].astype(str)), True
+            alerted_today, last_ok, summarised = _alerted(load_ledger(session)), None, False
             print(f"--- new session {session} ---")
             ctx = load_context(session)            # yesterday is history now
 
@@ -1018,6 +1168,7 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
                 print(f"cold start (late): {len(backlog)} prints already today, marked seen")
                 pending_cold = False
                 health.ok(now, stats.get("flow"))
+                last_ok = (stats, now)
             except Exception as exc:  # noqa: BLE001 — retried, and the channel hears if it lasts
                 print(f"  feed error, retrying next poll: {str(exc)[:120]}", file=sys.stderr)
                 health.error(now, exc)
@@ -1037,11 +1188,26 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
                     fresh = post_alerts(poster, fresh, spx, hedge_budget)
                     seen |= set(fresh["id"].astype(str))
                     append_ledger(session, fresh)
+                    alerted_today += len(fresh)
                 health.ok(now, stats.get("flow"))
+                last_ok = (stats, now)
             except Exception as exc:  # noqa: BLE001 — any failure: retried, and the channel hears if it lasts
                 print(f"  feed error, retrying next poll: {str(exc)[:120]}",
                       file=sys.stderr)
                 health.error(now, exc)
+        elif (last_ok is not None and not summarised
+              and now.strftime("%H:%M") >= MARKET_CLOSE):
+            # The first pass after the close of a session that polled. Days with alerts
+            # say enough already; a quiet one gets one line on what the screen saw.
+            summarised = True
+            if alerted_today == 0:
+                stats, at = last_ok
+                try:
+                    text = day_summary(session, stats.get("frame"), stats.get("screen", {}),
+                                       alerted_today, as_of=at)
+                except Exception as exc:  # noqa: BLE001 — a summary bug must not stop the loop
+                    text = f"📭 alerter · {session} close · 0 alerts · (summary failed: {exc})"
+                post_close_summary(poster, text)
         elif not once:
             print(f"\rmarket closed ({now:%H:%M} ET) — idle", end="", flush=True)
 
