@@ -2315,10 +2315,10 @@ the bot has no `users:read`, so the id cannot be looked up; until then the name 
 **2026-12-05: weeklies only, ISO excepted.** The deployed unit runs `--dte-max 14`
 (was 60) plus `--iso-dte-max 60` ("for ISO it can be longer"); the desk's `SCREEN`
 mirrors both. The user paused 15+ dte "until we figure out a better
-strategy for the 30+ day hold" — don't widen it back without asking. **2026-12-21: ISO cap raised
-60 → 90** (user: "raise the ISO cap to 90") after $26M of MSFT 480C (Feb 2027, 64 dte) ISO
-sweeps on 12-17 missed only on the cap. The flag lives in the droplet's unit file, which the
-deploy button does not touch: the user edits it over SSH. Same day the alerter gained a close
+strategy for the 30+ day hold" — don't widen it back without asking. **2026-12-21: the ISO cap
+stays at 60** — the user declined raising it to 90 after $26M of MSFT 480C (Feb 2027, 64 dte)
+ISO sweeps on 12-17 missed only on the cap; don't propose it again unprompted. (The flag lives
+in the droplet's unit file, which the deploy button does not touch.) Same day the alerter gained a close
 summary on zero-alert days (`day_summary`: sweeps over the floor, "blocked by" counts per
 gate, the top 3 near misses one gate away), so a quiet channel is never ambiguous. Same day the
 "monitor closely" tag became ISO-only and tags Hemil (SLACK_MONITOR_USER) plus

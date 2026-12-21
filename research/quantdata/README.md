@@ -83,7 +83,7 @@ python research/quantdata/sweep_alerts.py --premium 500000             # louder
 | Aggressor side | known — `MID_MARKET` has none | yes |
 | Premium | `>= --premium` | $1M |
 | Days to expiry | `<= --dte-max` | 14 (weeklies only since 2026-12-05; 15+ dte paused until it has its own strategy) |
-| Days to expiry, ISO | `<= --iso-dte-max` | 90 (ISO may run longer; 60 until 2026-12-21) |
+| Days to expiry, ISO | `<= --iso-dte-max` | 60 (ISO may run longer) |
 | Open interest | `> 0`, always | built in |
 | Open interest | `>= --min-oi` | 2 |
 | Calls | `--call-side` | `bullish` |
