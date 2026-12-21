@@ -1142,3 +1142,203 @@ def test_trader_reads_the_ts_the_alerter_wrote(tmp_path, monkeypatch):
     rows = {r["id"]: r for r in P.read_ledger("2026-12-15", tmp_path)}
     assert P.thread_of(rows["new"]) == {"channel": "C0C43B7KDEH", "ts": "1765800000.000001"}
     assert P.thread_of(rows["old"]) is None
+
+
+# --- feed alarm (2026-12-21: three silent days with no alerts and no word why) ---
+
+def _t(hhmm, day="2026-12-21"):
+    return pd.Timestamp(f"{day} {hhmm}", tz="America/New_York")
+
+
+def test_feed_alarm_waits_for_five_minutes_of_failures():
+    p = TokenPoster()
+    h = A.FeedHealth(p)
+    h.error(_t("09:31"), A.QuantDataError("HTTP 401: unauthorized"))
+    h.error(_t("09:35"), A.QuantDataError("HTTP 401: unauthorized"))
+    assert p.calls == []
+    h.error(_t("09:36"), A.QuantDataError("HTTP 401: unauthorized"))
+    assert len(p.calls) == 1
+    text = p.calls[0]["text"]
+    assert text.startswith("⚠️ alerter · no successful poll since Mon 09:31 ET (5 min, 3 errors)")
+    assert "alerts are NOT going out" in text and "QuantDataError: HTTP 401" in text
+
+
+def test_feed_alarm_repeats_hourly_not_every_poll():
+    p = TokenPoster()
+    h = A.FeedHealth(p)
+    for m in range(0, 130):
+        h.error(_t("09:30") + pd.Timedelta(minutes=m), TimeoutError("timed out"))
+    # 09:35, 10:35, 11:35
+    assert len(p.calls) == 3
+    assert "(125 min, 126 errors)" in p.calls[-1]["text"]
+
+
+def test_feed_recovery_line_only_after_an_alarm():
+    p = TokenPoster()
+    h = A.FeedHealth(p)
+    h.error(_t("09:31"), OSError("x"))
+    h.ok(_t("09:32"), 10)               # a blip: no alarm went out, so no ✅ either
+    assert p.calls == []
+    for m in range(31, 40):
+        h.error(_t(f"10:{m}"), OSError("x"))
+    h.ok(_t("10:40"), 10)
+    assert [c["text"].split()[0] for c in p.calls] == ["⚠️", "✅"]
+    assert p.calls[1]["text"] == ("✅ alerter · feed back at 10:40 ET after 9 min (9 errors) · "
+                                  "alerts are going out again")
+    # and the count starts again from zero
+    h.error(_t("10:41"), OSError("x"))
+    h.error(_t("10:45"), OSError("x"))
+    assert len(p.calls) == 2
+
+
+def test_empty_feed_alarm_once_a_session_then_a_recovery_line():
+    p = TokenPoster()
+    h = A.FeedHealth(p)
+    h.ok(_t("09:30"), 0)
+    h.ok(_t("10:29"), 0)
+    assert p.calls == []
+    h.ok(_t("10:30"), 0)
+    h.ok(_t("11:30"), 0)
+    assert len(p.calls) == 1
+    assert p.calls[0]["text"].startswith("⚠️ alerter · the feed answers but has returned no prints "
+                                         "at all since 09:30 ET (60 min)")
+    h.ok(_t("11:31"), 5)
+    assert p.calls[1]["text"] == "✅ alerter · prints are coming in again (11:31 ET)"
+    h.ok(_t("11:32"), 5)
+    assert len(p.calls) == 2
+
+
+def test_empty_feed_clock_runs_from_the_last_print():
+    p = TokenPoster()
+    h = A.FeedHealth(p)
+    h.ok(_t("09:30"), 0)
+    h.ok(_t("10:00"), 3)
+    h.ok(_t("10:59"), 0)
+    assert p.calls == []
+    h.ok(_t("11:00"), 0)
+    assert "since 10:00 ET (60 min)" in p.calls[0]["text"]
+
+
+def test_empty_feed_resets_at_a_new_session():
+    p = TokenPoster()
+    h = A.FeedHealth(p)
+    h.ok(_t("09:30"), 0)
+    h.ok(_t("15:59"), 0)
+    assert len(p.calls) == 1
+    h.ok(_t("09:30", "2026-12-22"), 0)
+    h.ok(_t("10:00", "2026-12-22"), 0)
+    assert len(p.calls) == 1             # yesterday's empty clock does not carry over
+    h.ok(_t("10:30", "2026-12-22"), 0)
+    assert len(p.calls) == 2
+
+
+def test_unknown_flow_is_not_an_empty_feed():
+    p = TokenPoster()
+    h = A.FeedHealth(p)
+    h.ok(_t("09:30"), None)
+    h.ok(_t("12:00"), None)
+    assert p.calls == []
+
+
+def test_feed_alarm_never_raises_when_slack_is_down():
+    p = TokenPoster(fail_on={1, 2})
+    h = A.FeedHealth(p)
+    h.error(_t("09:30"), OSError("x"))
+    h.error(_t("09:40"), OSError("x"))   # the post raises inside; the loop must not see it
+    h.ok(_t("09:41"), 1)
+    assert len(p.calls) == 2 and len(h.said) == 2
+
+
+def test_feed_alarm_without_a_poster_still_logs():
+    h = A.FeedHealth(None)
+    h.error(_t("09:30"), OSError("x"))
+    h.error(_t("09:40"), OSError("x"))
+    assert len(h.said) == 1
+
+
+class _Stop(Exception):
+    pass
+
+
+def _run_loop(monkeypatch, tmp_path, poster, polls, start="09:31", cold=True):
+    """Drive run() through len(polls) passes a minute apart. Each entry of `polls` is an
+    exception to raise or a frame to return."""
+    import execution.slack as S
+    monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
+    monkeypatch.setattr(S, "Slack", lambda *a, **k: poster)
+    monkeypatch.setattr(A, "market_is_open", lambda now=None: True)
+    clock = {"t": _t(start)}
+    monkeypatch.setattr(A, "now_et", lambda: clock["t"])
+    monkeypatch.setattr(A, "session_today", lambda: clock["t"].strftime("%Y-%m-%d"))
+    seq = list(polls)
+    seen_args = []
+
+    def poll(session, seen, *a, stats=None, **k):
+        seen_args.append(set(seen))
+        if not seq:
+            raise _Stop
+        item = seq.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        if stats is not None:
+            stats["flow"] = len(item)
+        return item[~item["id"].astype(str).isin(seen)]
+
+    def sleep(_):
+        clock["t"] += pd.Timedelta(minutes=1)
+        if not seq:
+            raise _Stop
+
+    monkeypatch.setattr(A, "poll", poll)
+    monkeypatch.setattr(A.time, "sleep", sleep)
+    if not cold:
+        A.append_ledger(clock["t"].strftime("%Y-%m-%d"), _fresh(1).assign(id="already"))
+    with pytest.raises(_Stop):
+        A.run(once=False, backfill=False, lookback=0, interval=60)
+    return seen_args
+
+
+def test_loop_survives_any_poll_error_and_alarms(tmp_path, monkeypatch):
+    p = TokenPoster()
+    errs = [ValueError("bad json")] + [TimeoutError("timed out")] * 6
+    _run_loop(monkeypatch, tmp_path, p, errs + [_fresh(2)], cold=False)
+    texts = [c["text"] for c in p.calls]
+    assert texts[0].startswith("⚠️ alerter · no successful poll since Mon 09:31 ET")
+    assert "TimeoutError: timed out" in texts[0]
+    assert texts[-1].startswith("✅ alerter · feed back at 09:38 ET after 7 min (7 errors)")
+    # the two prints were still alerted after recovery
+    assert sum("⚠️" not in t and "✅" not in t for t in texts) == 2
+
+
+def test_failed_cold_start_is_not_fatal_and_the_backlog_is_not_posted(tmp_path, monkeypatch):
+    p = TokenPoster()
+    backlog = _fresh(3)
+    newer = pd.concat([backlog, _fresh(4).iloc[[3]]])
+    seen_args = _run_loop(monkeypatch, tmp_path, p,
+                          [A.QuantDataError("HTTP 503"), A.QuantDataError("HTTP 503"),
+                           backlog, newer])
+    # cold start + 1 failure, then the late cold start marks p0-p2 seen without posting,
+    # then only p3 is alerted
+    assert len(p.calls) == 1 and "⚠️" not in p.calls[0]["text"]
+    led = A.load_ledger("2026-12-21")
+    assert sorted(led["id"]) == ["p0", "p1", "p2", "p3"]
+    assert seen_args[2] == set()                       # the late cold start asks for everything
+    assert seen_args[3] == {"p0", "p1", "p2"}
+
+
+def test_late_cold_start_failure_keeps_retrying_and_alarms(tmp_path, monkeypatch):
+    p = TokenPoster()
+    _run_loop(monkeypatch, tmp_path, p, [A.QuantDataError("HTTP 401")] * 8)
+    assert len(p.calls) == 1 and p.calls[0]["text"].startswith("⚠️ alerter")
+
+
+def test_poll_reports_the_raw_flow_count_even_when_nothing_passes(monkeypatch):
+    monkeypatch.setattr(A.F, "sweeps",
+                        lambda *a, **k: flow(print_row(id="p1"), print_row(id="p2"),
+                                             print_row(id="p3", premium=1.0)))
+    stats = {}
+    A.poll("2026-09-22", {"p1", "p2"}, 1_000_000, stats=stats)
+    assert stats == {"flow": 3}
+    monkeypatch.setattr(A.F, "sweeps", lambda *a, **k: pd.DataFrame())
+    A.poll("2026-09-22", set(), 1_000_000, stats=stats)
+    assert stats == {"flow": 0}

@@ -150,6 +150,12 @@ ISO_MONITOR_IDS = ("U0CPV3VUT0S",)
 ALERT_DIR = ROOT / "data" / "sweep_alerts"
 
 MARKET_OPEN, MARKET_CLOSE = "09:30", "16:00"
+# Feed alarm (2026-12-21): the feed went quiet from 12-16 09:37 to 12-21 with the unit
+# "active" and the watchdog silent, because every failed poll was only printed to the
+# journal and retried. A failing feed now says so in the channel (`FeedHealth`).
+FEED_ALARM_AFTER = 5 * 60      # seconds of failed polls before the channel hears
+FEED_ALARM_REPEAT = 60 * 60    # and again this often while it lasts
+FEED_EMPTY_AFTER = 60 * 60     # an answering feed with no prints at all for this long
 
 #: Columns kept in the ledger. The raw print has 48; these are the ones an alert
 #: is built from plus what makes a fired alert auditable afterwards.
@@ -210,6 +216,11 @@ SIDE_PHRASE = {
 
 def session_today() -> str:
     return pd.Timestamp.now(tz="America/New_York").strftime("%Y-%m-%d")
+
+
+def now_et() -> pd.Timestamp:
+    """The loop's clock: one place, so a test can move time."""
+    return pd.Timestamp.now(tz="America/New_York")
 
 
 def market_is_open(now: pd.Timestamp | None = None) -> bool:
@@ -274,6 +285,78 @@ def post_alerts(poster, fresh: pd.DataFrame, spx: float | None = None,
     out["slack_channel"] = pd.Series(channels, index=fresh.index, dtype=object)
     out["slack_ts"] = pd.Series(stamps, index=fresh.index, dtype=object)
     return out
+
+
+class FeedHealth:
+    """Tells the channel when polling fails or the feed goes empty, and when it is back.
+
+    error(): a poll raised. After FEED_ALARM_AFTER of nothing but failures the channel
+    gets one ⚠️ line with the first failure's time, the count and the last error, then
+    one every FEED_ALARM_REPEAT while it lasts. ok(): a poll worked; if the alarm was
+    out, one ✅ line. A feed that answers but returns no prints at all for
+    FEED_EMPTY_AFTER of market time gets one ⚠️ a session (a holiday looks the same,
+    and the line says so). Posting never raises: losing the watcher to Slack would
+    lose every later alert too."""
+
+    def __init__(self, poster, after: float = FEED_ALARM_AFTER, repeat: float = FEED_ALARM_REPEAT,
+                 empty_after: float = FEED_EMPTY_AFTER) -> None:
+        self.poster, self.after, self.repeat, self.empty_after = poster, after, repeat, empty_after
+        self.first_err: pd.Timestamp | None = None
+        self.alarmed_at: pd.Timestamp | None = None
+        self.n_err = 0
+        self.last_err = ""
+        self.session: str | None = None
+        self.first_poll: pd.Timestamp | None = None
+        self.last_flow: pd.Timestamp | None = None
+        self.empty_alarmed = False
+        self.said: list[str] = []
+
+    def _say(self, text: str) -> None:
+        print(f"\n{text}\n", file=sys.stderr)
+        self.said.append(text)
+        if not self.poster:
+            return
+        try:
+            post_alert(self.poster, text)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  slack: feed alarm not sent ({exc})", file=sys.stderr)
+
+    def error(self, now: pd.Timestamp, exc: BaseException) -> None:
+        self.n_err += 1
+        self.last_err = f"{type(exc).__name__}: {str(exc)[:200]}"
+        if self.first_err is None:
+            self.first_err = now
+        down = (now - self.first_err).total_seconds()
+        due = ((self.alarmed_at is None and down >= self.after)
+               or (self.alarmed_at is not None and (now - self.alarmed_at).total_seconds() >= self.repeat))
+        if due:
+            self.alarmed_at = now
+            self._say(f"⚠️ alerter · no successful poll since {self.first_err:%a %H:%M} ET "
+                      f"({down / 60:.0f} min, {self.n_err} errors) · alerts are NOT going out · "
+                      f"last: {self.last_err}")
+
+    def ok(self, now: pd.Timestamp, flow: int | None = None) -> None:
+        if self.alarmed_at is not None:
+            down = (now - self.first_err).total_seconds() / 60
+            self._say(f"✅ alerter · feed back at {now:%H:%M} ET after {down:.0f} min "
+                      f"({self.n_err} errors) · alerts are going out again")
+        self.first_err, self.alarmed_at, self.n_err, self.last_err = None, None, 0, ""
+        session = now.strftime("%Y-%m-%d")
+        if session != self.session:
+            self.session, self.first_poll, self.last_flow, self.empty_alarmed = session, now, None, False
+        if flow is None:
+            return
+        if flow > 0:
+            if self.empty_alarmed:
+                self._say(f"✅ alerter · prints are coming in again ({now:%H:%M} ET)")
+            self.empty_alarmed, self.last_flow = False, now
+            return
+        since = self.last_flow or self.first_poll
+        if not self.empty_alarmed and (now - since).total_seconds() >= self.empty_after:
+            self.empty_alarmed = True
+            self._say(f"⚠️ alerter · the feed answers but has returned no prints at all since "
+                      f"{since:%H:%M} ET ({(now - since).total_seconds() / 60:.0f} min) · "
+                      f"a market holiday, or a feed or subscription problem")
 
 
 def append_ledger(session: str, rows: pd.DataFrame) -> None:
@@ -773,8 +856,10 @@ def format_alert(row, spx: float | None = None,
 def poll(session: str, seen: set[str], premium_floor: float,
          exclude_tickers: tuple[str, ...] = (), ctx: pd.DataFrame | None = None,
          min_conviction: float | None = None, min_prior: int = 0,
-         golden: str = "iso", **screen_kw) -> pd.DataFrame:
+         golden: str = "iso", stats: dict | None = None, **screen_kw) -> pd.DataFrame:
     """Fetch, screen, score recurrence, and return prints not already in `seen`.
+    `stats`, when given, gets `flow`: how many prints the feed returned before any
+    screen, so a feed that answers with nothing can be told from a quiet screen.
 
     Today's flow is fetched at the *context* floor rather than the alert floor,
     so sub-threshold prints on the same name still count toward recurrence.
@@ -788,6 +873,8 @@ def poll(session: str, seen: set[str], premium_floor: float,
     fetch_floor = min(CONTEXT_PREMIUM, premium_floor)
     flow = prepare(F.sweeps(session, premium_min=fetch_floor,
                             **GOLDEN_MODES[golden]))
+    if stats is not None:
+        stats["flow"] = len(flow)
     if not len(flow):
         return pd.DataFrame()
 
@@ -890,33 +977,54 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
           f"funds excluded · {len(seen)} already alerted")
     ctx = load_context(session)
 
+    health = FeedHealth(poster)
+    pending_cold = False
     if cold and not backfill:
         # Record the backlog as seen without posting it. Wanting to know about
         # a sweep in real time is not the same as wanting the morning replayed.
         try:
             backlog = poll(session, set(), premium_floor, exclude_tickers,
                            ctx=ctx, **filters, **screen_kw)
-        except QuantDataError as exc:
-            print(f"FATAL: {exc}", file=sys.stderr)
-            return 1
-        if len(backlog):
-            append_ledger(session, backlog)
-            seen |= set(backlog["id"].astype(str))
-            print(f"cold start: {len(backlog)} prints already today, marked seen "
-                  f"(--backfill to post them)")
+        except Exception as exc:  # noqa: BLE001
+            # Not fatal any more (2026-12-21): exiting here restarted into the same failure
+            # with no alarm. The backlog is marked at the first poll that works instead.
+            print(f"cold start failed, retrying in the loop: {str(exc)[:160]}", file=sys.stderr)
+            pending_cold = True
+        else:
+            if len(backlog):
+                append_ledger(session, backlog)
+                seen |= set(backlog["id"].astype(str))
+                print(f"cold start: {len(backlog)} prints already today, marked seen "
+                      f"(--backfill to post them)")
 
     while True:
-        now = pd.Timestamp.now(tz="America/New_York")
+        now = now_et()
         if now.strftime("%Y-%m-%d") != session:
             session = now.strftime("%Y-%m-%d")     # rolled past midnight
             seen, cold = set(load_ledger(session)["id"].astype(str)), True
             print(f"--- new session {session} ---")
             ctx = load_context(session)            # yesterday is history now
 
-        if market_is_open(now):
+        if market_is_open(now) and pending_cold:
+            stats: dict = {}
+            try:
+                backlog = poll(session, set(), premium_floor, exclude_tickers,
+                               ctx=ctx, stats=stats, **filters, **screen_kw)
+                backlog = backlog[~backlog["id"].astype(str).isin(seen)] if len(backlog) else backlog
+                if len(backlog):
+                    append_ledger(session, backlog)
+                    seen |= set(backlog["id"].astype(str))
+                print(f"cold start (late): {len(backlog)} prints already today, marked seen")
+                pending_cold = False
+                health.ok(now, stats.get("flow"))
+            except Exception as exc:  # noqa: BLE001 — retried, and the channel hears if it lasts
+                print(f"  feed error, retrying next poll: {str(exc)[:120]}", file=sys.stderr)
+                health.error(now, exc)
+        elif market_is_open(now):
+            stats = {}
             try:
                 fresh = poll(session, seen, premium_floor, exclude_tickers,
-                             ctx=ctx, **filters, **screen_kw)
+                             ctx=ctx, stats=stats, **filters, **screen_kw)
                 # One index pull per pass with alerts, not one per alert: SPX
                 # moves far less between two prints in the same poll than the
                 # cost of a second call is worth.
@@ -928,9 +1036,11 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
                     fresh = post_alerts(poster, fresh, spx, hedge_budget)
                     seen |= set(fresh["id"].astype(str))
                     append_ledger(session, fresh)
-            except QuantDataError as exc:
+                health.ok(now, stats.get("flow"))
+            except Exception as exc:  # noqa: BLE001 — any failure: retried, and the channel hears if it lasts
                 print(f"  feed error, retrying next poll: {str(exc)[:120]}",
                       file=sys.stderr)
+                health.error(now, exc)
         elif not once:
             print(f"\rmarket closed ({now:%H:%M} ET) — idle", end="", flush=True)
 
