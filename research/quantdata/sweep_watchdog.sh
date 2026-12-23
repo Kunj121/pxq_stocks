@@ -1,7 +1,7 @@
 #!/bin/bash
 # Hourly health check for the options stack, posted to the signals channel through the bot token in
 # /opt/sweep-alerts/.env (SLACK_BOT_TOKEN, SLACK_CHANNEL). Silent while healthy.
-#   disk   < 3 GB free warn, < 1.5 GB critical (2026-11-23: a full disk crash-looped the trader and lost its state)
+#   disk   < 2 GB free warn, < 1.5 GB critical (2026-11-23: a full disk crash-looped the trader and lost its state)
 #   units  sweep-alerts and sweep-paper must be active and not crash-looping (> 5 restarts in the last hour)
 # A problem posts once, then every 6 h while it lasts (every hour when critical); a recovery posts once.
 # --dry prints what it would post; --test posts one TEST line.
@@ -34,7 +34,7 @@ check() {
 }
 avail_kb=$(df --output=avail -k / | tail -1); pct=$(df --output=pcent / | tail -1 | tr -dc 0-9)
 avail_g=$(awk "BEGIN{printf \"%.1f\", $avail_kb/1048576}")
-sev=ok; [ "$avail_kb" -lt 3145728 ] && sev=warn; [ "$avail_kb" -lt 1572864 ] && sev=critical
+sev=ok; [ "$avail_kb" -lt 2097152 ] && sev=warn; [ "$avail_kb" -lt 1572864 ] && sev=critical
 check disk $sev "droplet disk ${avail_g} GB free (${pct}% used). Under ~1 GB the trader can crash and lose its state."
 for u in sweep-alerts sweep-paper; do
   state=$(systemctl is-active $u)
