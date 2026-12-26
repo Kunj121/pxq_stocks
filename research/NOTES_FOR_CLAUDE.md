@@ -9,6 +9,7 @@ before relying on it.
 ## Index
 
 - 2026-12-07: `sweep-watchdog.timer` on the droplet (research/quantdata/sweep_watchdog.sh) posts disk < 2 GB (warn; 1.5 GB critical) and alerter/trader down or crash-looping to #pxq-options-signals, hourly, silent while healthy. The older `disk_watchdog.timer` posts to the sports bot's webhook.
+- 2026-12-26: the alerter skips NYSE holidays (`NYSE_HOLIDAYS` in research/quantdata/sweep_alerts.py, 2026-2027; extend before 2028, it warns at start when the list runs out). Christmas 2026 had polled a closed market and posted a false empty-feed warning and a "0 sweeps" close summary.
 
 - [Alpaca MCP setup](alpaca-mcp-setup.md) — venv path, env file, paper-trading mode for the `alpaca` MCP server
 - [Option expiration default](option-expiration-default.md) — third-Friday monthly, next weekly only above $3k premium
