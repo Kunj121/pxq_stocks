@@ -217,10 +217,25 @@ def test_poll_on_an_empty_feed_returns_nothing(monkeypatch):
     ("2026-09-19 12:00", False),   # Saturday
     ("2026-09-20 12:00", False),   # Sunday
     ("2026-09-21 12:00", True),    # Monday
+    ("2026-12-25 12:00", False),   # Christmas, a Friday
+    ("2026-12-24 12:00", True),    # half day: still open in the morning
+    ("2027-01-01 10:00", False),   # New Year's Day
+    ("2027-03-26 10:00", False),   # Good Friday
+    ("2027-06-18 10:00", False),   # Juneteenth (Sat) observed Friday
+    ("2027-07-05 10:00", False),   # July 4th (Sun) observed Monday
+    ("2027-12-24 10:00", False),   # Christmas (Sat) observed Friday
+    ("2027-12-27 10:00", True),
 ])
 def test_market_hours(when, expected):
     now = pd.Timestamp(when, tz="America/New_York")
     assert A.market_is_open(now) is expected
+
+
+def test_holidays_are_all_weekdays_and_cover_this_year_and_next():
+    days = [pd.Timestamp(d) for d in A.NYSE_HOLIDAYS]
+    assert all(d.weekday() < 5 for d in days)
+    assert {d.year for d in days} >= {2026, 2027}
+    assert len(A.NYSE_HOLIDAYS) == 20
 
 
 # -- spot, size, volume, open interest --------------------------------------
@@ -1517,3 +1532,31 @@ def test_a_cold_start_backlog_alone_still_counts_as_a_quiet_day(tmp_path, monkey
     p = TokenPoster()
     _close_loop(monkeypatch, tmp_path, p, {"15:59": _raw_quiet_day()}, ["15:59", "16:00"])
     assert len(p.calls) == 1 and p.calls[0]["text"].startswith("📭")
+
+
+def test_a_holiday_is_never_polled_and_posts_nothing(tmp_path, monkeypatch):
+    """2026-12-25 replayed with the real market_is_open: no poll, so no empty-feed
+    warning and no close summary."""
+    import execution.slack as S
+    p = TokenPoster()
+    monkeypatch.setattr(A, "ALERT_DIR", tmp_path)
+    monkeypatch.setattr(S, "Slack", lambda *a, **k: p)
+    stamps = [pd.Timestamp(f"2026-12-25 {t}", tz="America/New_York")
+              for t in ("09:31", "10:45", "12:00", "15:59", "16:01")]
+    clock = {"i": 0}
+    monkeypatch.setattr(A, "now_et", lambda: stamps[clock["i"]])
+    monkeypatch.setattr(A, "session_today", lambda: "2026-12-25")
+    polled = []
+    monkeypatch.setattr(A.F, "sweeps", lambda *a, **k: polled.append(1) or flow())
+
+    def sleep(_):
+        clock["i"] += 1
+        if clock["i"] >= len(stamps):
+            raise _Stop
+
+    monkeypatch.setattr(A.time, "sleep", sleep)
+    with pytest.raises(_Stop):
+        A.run(once=False, backfill=True, lookback=0, interval=60, **{
+            k: v for k, v in LIVE.items() if k not in ("dte_band", "exclude_tickers")},
+            dte_band=LIVE["dte_band"], exclude_tickers=LIVE["exclude_tickers"])
+    assert polled == [] and p.calls == []

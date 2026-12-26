@@ -224,11 +224,25 @@ def now_et() -> pd.Timestamp:
     return pd.Timestamp.now(tz="America/New_York")
 
 
+#: NYSE full-day closures (weekday dates only; a Saturday holiday observed on the
+#: Friday is listed as that Friday). Without them the loop polls a closed market: on
+#: 2026-12-25 it posted the empty-feed warning and a "0 sweeps" close summary. Half
+#: days (13:00 close) are left alone: the morning has prints and the summary still
+#: posts at 16:00. Extend before 2028; the loop warns once at start when it runs out.
+NYSE_HOLIDAYS = frozenset({
+    "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25",
+    "2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25",
+    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31",
+    "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24",
+})
+HOLIDAYS_THROUGH = max(NYSE_HOLIDAYS)[:4]
+
+
 def market_is_open(now: pd.Timestamp | None = None) -> bool:
-    """Weekday, 09:30-16:00 ET. Holidays simply return no prints, so they are
-    not special-cased — a holiday poll is one cheap empty call."""
+    """Weekday, not an NYSE holiday, 09:30-16:00 ET."""
     now = now or pd.Timestamp.now(tz="America/New_York")
-    return now.weekday() < 5 and MARKET_OPEN <= now.strftime("%H:%M") <= MARKET_CLOSE
+    return (now.weekday() < 5 and now.strftime("%Y-%m-%d") not in NYSE_HOLIDAYS
+            and MARKET_OPEN <= now.strftime("%H:%M") <= MARKET_CLOSE)
 
 
 def ledger_path(session: str) -> Path:
@@ -1147,6 +1161,9 @@ def run(premium_floor: float = PREMIUM_FLOOR, interval: int = 60,
                 print(f"cold start: {len(backlog)} prints already today, marked seen "
                       f"(--backfill to post them)")
 
+    if session[:4] > HOLIDAYS_THROUGH:
+        print(f"warning: NYSE_HOLIDAYS ends in {HOLIDAYS_THROUGH}; holidays will be polled "
+              f"as trading days until it is extended", file=sys.stderr)
     while True:
         now = now_et()
         if now.strftime("%Y-%m-%d") != session:
