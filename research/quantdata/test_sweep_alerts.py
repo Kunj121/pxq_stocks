@@ -1392,8 +1392,9 @@ def test_gates_and_screen_agree():
 
 def test_day_summary_counts_and_names_the_closest_misses():
     text = A.day_summary("2026-12-17", _quiet_day(), LIVE, 0, as_of=_t("15:59", "2026-12-17"))
-    head, label, *closest = text.split("\n")
+    head, label, *closest, shadow = text.split("\n")
     assert label == "closest misses:"
+    assert shadow.startswith("at lower floors (count only, not alerted): ")
     assert head.startswith("📭 alerter · 2026-12-17 close · 0 alerts · 6 sweeps ≥ $1M on the tape "
                            "(feed as of 15:59 ET), 0 passed the screen · blocked by: ")
     assert "days to expiry 3" in head          # MSFT x2 and AMD
@@ -1409,7 +1410,7 @@ def test_day_summary_counts_and_names_the_closest_misses():
 
 def test_day_summary_top_limits_the_list():
     text = A.day_summary("2026-12-17", _quiet_day(), LIVE, 0, top=1)
-    assert text.count("\n") == 2 and "• MSFT" in text
+    assert text.count("\n") == 3 and "• MSFT" in text
 
 
 def test_day_summary_two_gate_misses_are_not_near():
@@ -1420,8 +1421,30 @@ def test_day_summary_two_gate_misses_are_not_near():
 
 def test_day_summary_says_when_nothing_was_over_the_floor_or_no_poll_worked():
     small = A.prepare(flow(print_row(id="s", premium=2e5)))
-    assert A.day_summary("2026-12-17", small, LIVE, 0).endswith("the feed carried 1 sweeps, none ≥ $1M")
+    head, shadow = A.day_summary("2026-12-17", small, LIVE, 0).split("\n")
+    assert head.endswith("the feed carried 1 sweeps, none ≥ $1M")
+    assert shadow == "at lower floors (count only, not alerted): $500k → 0 of 0 · $250k → 0 of 0"
+    empty = A.prepare(flow(print_row(id="s", premium=2e5))).iloc[:0]
+    assert "\n" not in A.day_summary("2026-12-17", empty, LIVE, 0)
     assert "no successful poll today" in A.day_summary("2026-12-17", None, LIVE, 0)
+
+
+def test_shadow_floors_rerun_the_live_screen_lower_and_only_count():
+    f = A.prepare(flow(
+        print_row(id="p6", dte=5, premium=600_000.0),             # passes at $500k and $250k
+        print_row(id="p3", dte=5, premium=300_000.0),             # passes at $250k only
+        print_row(id="b3", dte=5, premium=300_000.0, tradeSideCode="BID"),  # side still blocks
+        print_row(id="s1", dte=5, premium=150_000.0),             # under every floor
+    ))
+    assert A.shadow_counts(f, LIVE) == ("at lower floors (count only, not alerted): "
+                                        "$500k → 1 of 1 · $250k → 2 of 3")
+    # the live floor in screen_kw is ignored, not stacked on top of the shadow floor
+    assert A.shadow_counts(f, dict(LIVE, premium_floor=5e6)) == A.shadow_counts(f, LIVE)
+    # same gates as the screen: at a $250k floor the screen picks exactly those prints
+    assert sorted(A.screen(f, **dict(LIVE, premium_floor=250_000))["id"]) == ["p3", "p6"]
+    # and the close line carries it, while the live floor still says none ≥ $1M
+    text = A.day_summary("2026-12-17", f, LIVE, 0)
+    assert "none ≥ $1M" in text and text.endswith("$500k → 1 of 1 · $250k → 2 of 3")
 
 
 def test_day_summary_flags_prints_that_passed_but_were_not_alerted():

@@ -404,6 +404,25 @@ def _miss_detail(row, gate: str, kw: dict) -> str:
     return GATE_LABELS.get(gate, gate)
 
 
+#: Lower premium floors the close summary re-runs the screen at, as a check that the
+#: feed and the screen are working on a quiet day: nothing is posted or traded at these.
+SHADOW_FLOORS = (500_000, 250_000)
+
+
+def shadow_counts(frame: pd.DataFrame, screen_kw: dict,
+                  floors: tuple[float, ...] = SHADOW_FLOORS) -> str:
+    """How many prints would have passed the live screen at each lower floor, every
+    other gate unchanged. Counting only: the alerter never posts or trades these."""
+    kw = {k: v for k, v in screen_kw.items() if k != "premium_floor"}
+    out = []
+    for f in floors:
+        sub = frame[frame["premium"] >= f] if len(frame) else frame
+        n = int(pd.DataFrame(gates(sub, premium_floor=f, **kw), index=sub.index)
+                .all(axis=1).sum()) if len(sub) else 0
+        out.append(f"${f / 1e3:g}k → {n:,} of {len(sub):,}")
+    return "at lower floors (count only, not alerted): " + " · ".join(out)
+
+
 def day_summary(session: str, frame: pd.DataFrame | None, screen_kw: dict, alerted: int,
                 as_of: pd.Timestamp | None = None, top: int = 3) -> str:
     """One line for the close of a day with no alerts, so a quiet channel is never
@@ -422,8 +441,9 @@ def day_summary(session: str, frame: pd.DataFrame | None, screen_kw: dict, alert
     when = f" (feed as of {as_of:%H:%M} ET)" if as_of is not None else ""
     big = frame[frame["premium"] >= floor] if len(frame) else frame
     if not len(big):
-        return (f"{head} · the feed carried {len(frame):,} sweeps, none ≥ ${floor / 1e6:g}M"
+        line = (f"{head} · the feed carried {len(frame):,} sweeps, none ≥ ${floor / 1e6:g}M"
                 f"{when}")
+        return f"{line}\n{shadow_counts(frame, kw)}" if len(frame) else line
     g = pd.DataFrame(gates(big, **kw), index=big.index)
     passed = int(g.all(axis=1).sum())
     blocked = (~g).sum().sort_values(ascending=False)
@@ -456,7 +476,7 @@ def day_summary(session: str, frame: pd.DataFrame | None, screen_kw: dict, alert
                         f"missed on {_miss_detail(sample, gate, kw)}")
     if near:
         line += "\nclosest misses:\n" + "\n".join(f"• {n}" for n in near)
-    return line
+    return f"{line}\n{shadow_counts(frame, kw)}"
 
 
 
