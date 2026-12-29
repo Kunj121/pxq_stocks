@@ -158,6 +158,18 @@ bought selectively and paid for only from put premium.
 - Buy the call closest to 0.70 delta with 12–15 months left, at the ask. Sell at the bid with 90
   days left and roll on the same rule. Sale proceeds go back into the pool.
 
+**Earnings (put book).** No short put is held through an earnings report.
+- Each month, sell the expiry closest to 30 days that ends **before** the name's next report
+  (the last trading day before it, for a report after the close; two days before, for a report
+  before the open).
+- If that expiry is under 7 days away, skip the name that month and sell again after the report.
+- An open put whose report date moves inside its life is bought back at the ask on the last
+  trading day before the report.
+- Report dates: EDGAR 8-K Item 2.02 filing dates, as in `research/tqqq_csp/earnings_weeks.py`,
+  extended to every name in the universe.
+
+The LEAPS book holds through earnings (long-dated, and paid for with premium).
+
 **Both books.** Cash earns the 3-month T-bill rate (FRED). Prices are end-of-day bid and ask from
 the vendor; a missing quote skips that trade that month and is counted.
 
@@ -242,3 +254,5 @@ and the cut is logged in §8 before any result is seen. No second month without 
   settled at intrinsic, no assignment); LEAPS are not paired with every put but bought
   selectively from a premium pool (it was: one LEAPS per name, funded by that name's premium).
   Comparison 2 now buys the same names outright; comparison 3 is the put book alone.
+- **2026-12-29, before any data was bought or seen.** Earnings rule added to §3.2 (user's
+  decision): no short put is held through a report; expiries are chosen to end before it.
