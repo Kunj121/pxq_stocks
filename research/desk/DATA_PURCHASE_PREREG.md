@@ -132,25 +132,44 @@ The user's own list (TEM, NTSK, QNT, NOW, RH, NFLX, UBER, NVDA, TSLA) is run as 
 separate book with the same option rules, and reported next to the screen's book. It is
 not part of the decision: a list chosen today has hindsight in it.
 
-### 3.2 Option rules (frozen)
+### 3.2 Option rules (frozen, revised 2026-12-29, see §8)
 
-- **Put:** each month, per name, sell one cash-secured put closest to 0.25 delta and 30 days to
-  expiry. Fill at the bid. At expiry, settle at intrinsic (no assignment modelled; a put that
-  ends in the money is a realised loss).
-- **LEAPS:** the put premium collected per name goes into that name's LEAPS budget. When the
-  budget covers one contract, buy the call closest to 0.70 delta with 12–15 months left, at the
-  ask. Sell it at the bid when 90 days remain, and roll on the same rule.
-- **Sizing:** $100 k, split equally across the names held; each put fully cash-secured; no
-  margin. Cash earns the 3-month T-bill rate (FRED).
-- **Prices:** end-of-day bid and ask from the vendor. Where a quote is missing, the trade is
-  skipped that month and counted.
+Two books with separate jobs. Puts are sold only on names we want to own; LEAPS are
+bought selectively and paid for only from put premium.
+
+**Put book ("paid to buy").**
+- Each name in the universe (§3.1) gets a target position: $100 k ÷ the number of names.
+- Each month, per name not yet at target, sell puts closest to 0.25 delta and 30 days to
+  expiry, enough contracts that assignment fills the rest of the target
+  (contracts = remaining target ÷ (strike × 100), rounded down). Fill at the bid.
+- Cash rule: strike × 100 summed over all open puts never exceeds cash. If every put were
+  assigned at once, the book would just own its target portfolio.
+- At expiry an in-the-money put is **assigned**: the shares are bought at the strike and kept.
+  No puts are sold on a name once its holding reaches target. No calls are written on held
+  shares.
+- A name that fails the screen at a month end gets no new puts. Shares already held are sold at
+  that month end (the reason to own them has gone).
+
+**LEAPS book (house money).**
+- Every premium dollar the put book collects goes into a LEAPS pool. LEAPS are bought only from
+  the pool; no other capital goes in.
+- Names: the 3 universe names with the largest drawdown from the 52-week high at the month the
+  pool can afford a contract, at most one third of the pool in any one name.
+- Buy the call closest to 0.70 delta with 12–15 months left, at the ask. Sell at the bid with 90
+  days left and roll on the same rule. Sale proceeds go back into the pool.
+
+**Both books.** Cash earns the 3-month T-bill rate (FRED). Prices are end-of-day bid and ask from
+the vendor; a missing quote skips that trade that month and is counted.
 
 ### 3.3 Comparisons
 
 1. SPY buy and hold.
-2. The same names, bought and held equal weight.
-3. Puts only, no LEAPS (does the LEAPS leg add anything?).
+2. The same names, bought outright at each name's entry month, equal weight (does selling
+   puts beat just buying?).
+3. The put book alone, premium left in cash (does the LEAPS book add anything?).
 4. **The same FIL rules priced on the Black-Scholes VIX layer** (for D-B2).
+
+The LEAPS book is also reported on its own: total return on premium put in.
 
 Reported: CAGR, max drawdown, Sharpe, worst 12 months, and 2020 and 2022 separately.
 
@@ -218,4 +237,8 @@ and the cut is logged in §8 before any result is seen. No second month without 
 
 ## 8. Deviations
 
-None yet.
+- **2026-12-29, before any data was bought or seen.** §3.2 rewritten after the user's
+  design decisions: puts are sold only on names we want to own and assignment is kept (it was:
+  settled at intrinsic, no assignment); LEAPS are not paired with every put but bought
+  selectively from a premium pool (it was: one LEAPS per name, funded by that name's premium).
+  Comparison 2 now buys the same names outright; comparison 3 is the put book alone.
