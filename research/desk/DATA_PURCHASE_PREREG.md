@@ -263,3 +263,10 @@ and the cut is logged in §8 before any result is seen. No second month without 
   decision): no short put is held through a report; expiries are chosen to end before it.
 - **2026-12-29, before any data was bought or seen.** 50 % take-profit on short puts added to
   §3.2 (user's decision), with hold-to-expiry reported as a comparison only.
+- **2026-12-29, before any data was bought or seen.** Names are chosen dynamically each month
+  (user's decision; `research/fil/select.py`): a core list of the user's names, kept while they
+  pass the health part of the §3.1 screen (missing history does not count against them), plus
+  `n_slots` dynamic names from the full §3.1 screen ranked by drawdown, which keep their slot
+  while they pass. Added for dynamic names only: an option check (a ~0.25-delta 30-day put with
+  implied vol >= 20-day realised vol, one contract fits the slot). Budget split between core and
+  dynamic is a parameter, to be fixed before the holdout run and logged here.

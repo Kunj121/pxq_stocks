@@ -153,14 +153,18 @@ def _hs(r: Rules, price: float) -> float:
     return max(r.half_spread * price, r.min_half_spread)
 
 
-def simulate(close: pd.DataFrame, chain, targets: dict[str, float], rules: Rules = Rules(),
+def simulate(close: pd.DataFrame, chain, targets: dict[str, float] | pd.DataFrame,
+             rules: Rules = Rules(),
              earnings: dict[str, list[pd.Timestamp]] | None = None,
              splits: dict[str, dict[pd.Timestamp, float]] | None = None,
-             universe: pd.DataFrame | None = None, rate: float | pd.Series = 0.0) -> dict:
+             universe: pd.DataFrame | None = None, rate: float | pd.Series = 0.0,
+             eligible: pd.DataFrame | None = None) -> dict:
     """Run the put book over ``close`` (unadjusted daily closes, one column per name).
 
-    ``targets``: $ target position per name. ``universe``: optional boolean frame (date x
-    name), False = no new puts and held shares are sold that day. ``earnings`` / ``splits``:
+    ``targets``: $ target position per name, or a frame (date x name) of targets that change
+    over time (read as of each day; NaN or 0 = no target). ``universe``: optional boolean frame
+    (date x name, read as of each day), False = no new puts and held shares are sold.
+    ``eligible``: optional boolean frame, False = no new puts but held shares are kept. ``earnings`` / ``splits``:
     filing dates of earnings releases, and split dates -> ratio (new shares per old).
     Returns ``equity`` (Series), ``trades`` (DataFrame), ``holdings`` (final shares)."""
     r = rules
@@ -188,8 +192,23 @@ def simulate(close: pd.DataFrame, chain, targets: dict[str, float], rules: Rules
                 break
         return lim
 
+    def asof(frame, d):
+        if frame is None:
+            return None
+        i = frame.index.searchsorted(d, side="right") - 1
+        return frame.iloc[i] if i >= 0 else None
+
     for d in days:
         S = close.loc[d]
+        tgt_row = asof(targets, d) if isinstance(targets, pd.DataFrame) else None
+        uni_row, elig_row = asof(universe, d), asof(eligible, d)
+
+        def target(sym):
+            if tgt_row is None:
+                return targets.get(sym, 0.0) if isinstance(targets, dict) else 0.0
+            v = tgt_row.get(sym, np.nan)
+            return float(v) if np.isfinite(v) else 0.0
+
         rt = float(rate.asof(d)) if isinstance(rate, pd.Series) else float(rate)
         if eq:
             cash *= 1 + rt / 252
@@ -226,9 +245,9 @@ def simulate(close: pd.DataFrame, chain, targets: dict[str, float], rules: Rules
                                        spot_close=float(S[sym])))
                     del open_[sym]
         # 3. names leaving the universe: sell the shares (open puts run off)
-        if universe is not None and d in universe.index:
+        if uni_row is not None:
             for sym in close.columns:
-                if not bool(universe.loc[d].get(sym, True)) and shares[sym]:
+                if not bool(uni_row.get(sym, True)) and shares[sym]:
                     cash += shares[sym] * float(S[sym])
                     trades.append(dict(sym=sym, opened=pd.NaT, closed=d, expiry=pd.NaT, strike=np.nan,
                                        n=shares[sym], sale=np.nan, exit=float(S[sym]), how="sold_shares",
@@ -238,11 +257,13 @@ def simulate(close: pd.DataFrame, chain, targets: dict[str, float], rules: Rules
         committed = sum(p.strike * 100 * p.n for p in open_.values())
         for sym in close.columns:
             spot = S[sym]
-            if sym in open_ or not np.isfinite(spot) or sym not in targets:
+            if sym in open_ or not np.isfinite(spot):
                 continue
-            if universe is not None and d in universe.index and not bool(universe.loc[d].get(sym, True)):
+            if uni_row is not None and not bool(uni_row.get(sym, True)):
                 continue
-            room = targets[sym] - basis[sym]
+            if elig_row is not None and not bool(elig_row.get(sym, False)):
+                continue
+            room = target(sym) - basis[sym]
             if room <= 0:
                 continue
             lim = cutoff(sym, d)

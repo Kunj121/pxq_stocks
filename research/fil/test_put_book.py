@@ -194,3 +194,39 @@ def test_runner_end_to_end_on_synthetic_bars(tmp_path, monkeypatch):
     tab = pd.read_csv(tmp_path / "out" / "summary.csv", index_col=0)
     assert {"take_profit_50 (decision)", "hold_to_expiry", "buy_same_names_outright", "SPY"} <= set(tab.index)
     assert tab.loc["take_profit_50 (decision)", "n_puts"] > 0
+
+
+def test_dynamic_runner_end_to_end(tmp_path, monkeypatch):
+    from research.fil import run_put_book as R
+    from research.fil.test_select import _panel
+    d = pd.bdate_range("2023-01-02", "2024-06-28")
+    rng = np.random.default_rng(1)
+    names = ["CORE", "DYN", "FLAT"]
+    px = pd.DataFrame({s: 50 * np.exp(np.cumsum(rng.normal(0, 0.02, len(d)))) for s in names}, index=d)
+    px["DYN"] = np.r_[np.linspace(80, 80, 250), np.linspace(80, 50, len(d) - 250)]   # 37 % off its high
+    px["FLAT"] = np.linspace(40, 60, len(d))                    # never off its high
+    px["SPY"] = np.linspace(400, 450, len(d))
+    rows = []
+    for s in names:
+        for e in pd.date_range("2024-02-09", "2024-06-28", freq="W-FRI"):
+            for t in d[(d < e) & (d >= e - pd.Timedelta(days=45)) & (d >= "2024-02-01")]:
+                for k in np.round(np.arange(0.6, 1.0, 0.02) * px.at[t, s]):
+                    T = (e - t).days / 365
+                    rows.append({"sym": s, "expiry": e, "strike": float(k), "ts": t, "v": 5, "occ": "x",
+                                 "c": round(float(P.bs_put(px.at[t, s], k, T, 0.9)), 2)})
+    bars = pd.DataFrame(rows).drop_duplicates(["sym", "expiry", "strike", "ts"])
+    bars = bars[bars.c >= 0.05]
+    bars.to_parquet(tmp_path / "bars.parquet")
+    panel = _panel(names, pd.date_range("2022-12-31", "2024-06-30", freq="ME"))
+    panel.to_parquet(tmp_path / "panel.parquet")
+    for k, v in {"BARS": tmp_path / "bars.parquet", "EARN": tmp_path / "none.parquet",
+                 "OUT": tmp_path / "out", "PANEL": tmp_path / "panel.parquet",
+                 "TARGETS": {"CORE": 1.0}, "DATA_START": pd.Timestamp("2024-02-01")}.items():
+        monkeypatch.setattr(R, k, v)
+    monkeypatch.setattr(R, "closes", lambda n, start=None, adjustment="raw": px[[x for x in n if x in px]])
+    monkeypatch.setattr(R, "tbill", lambda idx: pd.Series(0.0, index=idx))
+    assert R.run_dynamic(names) == 0
+    sel = pd.read_csv(tmp_path / "out" / "selection_by_month.csv", index_col=0)
+    assert sel.targets.str.contains("DYN").any() and not sel.targets.str.contains("FLAT").any()
+    tab = pd.read_csv(tmp_path / "out" / "summary_dynamic.csv", index_col=0)
+    assert tab.loc["dynamic_tp50 (decision)", "n_puts"] > 0

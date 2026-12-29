@@ -5,6 +5,14 @@ credentials are (the Mac), not in a cloud session and not on the droplet.
     python -m research.fil.run_put_book earnings   # EDGAR 8-K 2.02 dates    -> data/fil/earnings.parquet
     python -m research.fil.run_put_book run        # backtest + comparisons  -> research/fil/results/
 
+Dynamic selection (core = the book below, plus screened names; research/fil/select.py):
+
+    python -m research.fundamental_ls all          # the EDGAR panel, once (~1.5 h)
+    python -m research.fil.run_put_book screen     # names that pass the screen since 2024 -> data/fil/candidates.json
+    python -m research.fil.run_put_book fetch --from-screen
+    python -m research.fil.run_put_book earnings --from-screen
+    python -m research.fil.run_put_book run --dynamic
+
 Names default to the user's list; ``--names NVDA,UBER`` overrides. Rules: put_book.Rules,
 which follow research/desk/DATA_PURCHASE_PREREG.md §3.2. This is the user's-list book, which
 the plan reports for reference only (a list chosen today has hindsight in it).
@@ -28,6 +36,8 @@ from research.fil import put_book as P  # noqa: E402
 DATA = ROOT / "data" / "fil"
 BARS = DATA / "put_bars.parquet"
 EARN = DATA / "earnings.parquet"
+CANDS = DATA / "candidates.json"
+PANEL = ROOT / "data" / "fundamental_ls" / "panel_monthly.parquet"
 OUT = HERE / "results"
 #: The book set on 2026-12-28 (contracts x strike at the time): TSLA 1 x 350P, NOW 4 x 72P,
 #: NVDA 1 x 125P, UBER 1 x 57P, NTSK 2 x 35P, QNT 1 x 55P; GOOGL out. $ targets = that cash.
@@ -220,13 +230,82 @@ def run(names) -> int:
     return 0
 
 
+def _screen_inputs(sel):
+    from research.fil import select as S
+    panel = pd.read_parquet(PANEL)
+    panel["month_end"] = pd.to_datetime(panel.month_end)
+    panel = panel[panel.month_end >= DATA_START - pd.DateOffset(months=14)]
+    h = S.health(panel)
+    big = sorted(set(h.loc[(h.market_cap >= sel.min_mcap) & h.healthy, "symbol"]) | set(sel.core))
+    adj = closes(big, start=str((DATA_START - pd.DateOffset(months=14)).date()), adjustment="all")
+    return h, S.drawdown_52w(adj), big
+
+
+def screen(names) -> int:
+    from research.fil import select as S
+    sel = S.Selection(core=dict(TARGETS))
+    h, dd, _ = _screen_inputs(sel)
+    T, _, _ = S.select(h, dd.loc[DATA_START:], S.Selection(core={}, n_slots=10_000, core_frac=0.0))
+    cands = sorted(T.columns[(T > 0).any()])
+    DATA.mkdir(parents=True, exist_ok=True)
+    CANDS.write_text(json.dumps(cands, indent=1))
+    print(f"{len(cands)} names passed the full screen in some month since {DATA_START.date()}: "
+          f"{', '.join(cands)}\n-> {CANDS}")
+    return 0
+
+
+def run_dynamic(names) -> int:
+    from research.fil import select as S
+    bars = pd.read_parquet(BARS)
+    earn = pd.read_parquet(EARN) if EARN.exists() else pd.DataFrame(columns=["sym", "filed"])
+    sel = S.Selection(core=dict(TARGETS))
+    h, dd, _ = _screen_inputs(sel)
+    have = sorted(set(bars.sym))
+    raw = closes(have + ["SPY"])
+    start, end = pd.Timestamp(bars.ts.min()), pd.Timestamp(bars.expiry.max())
+    close = raw.loc[start:end, have]
+    chain = P.BarChain(bars)
+    dd = dd.loc[start - pd.Timedelta(days=40):end, [c for c in dd.columns if c in have]]
+    T, E, H = S.select(h[h.symbol.isin(have)], dd, sel,
+                       option_ok=S.iv_rv_check(chain, raw[have], min_iv_rv=sel.min_iv_rv))
+    T, E, H = (x.reindex(columns=have).fillna(v) for x, v in ((T, 0.0), (E, False), (H, True)))
+    ev = {s: list(g.filed) for s, g in earn.groupby("sym")}
+    sp = split_table(raw[have], closes(have, adjustment="split"))
+    rate = tbill(close.index)
+    OUT.mkdir(exist_ok=True)
+    rows = []
+    for name, rules in {"dynamic_tp50 (decision)": P.Rules(), "dynamic_hold": P.Rules(take_profit=None)}.items():
+        res = P.simulate(close, chain, T, rules, earnings=ev, splits=sp, universe=H, eligible=E, rate=rate)
+        m = P.metrics(res["equity"], res["trades"])
+        m["variant"] = name
+        rows.append(m)
+        res["trades"].to_csv(OUT / f"trades_{name.split(' ')[0]}.csv", index=False)
+    spy = closes(["SPY"], adjustment="all").SPY.loc[close.index]
+    m = P.metrics(100_000 * spy / spy.iloc[0]); m["variant"] = "SPY"; rows.append(m)
+    tab = pd.DataFrame(rows).set_index("variant")
+    tab.to_csv(OUT / "summary_dynamic.csv")
+    picks = T.apply(lambda r: ", ".join(f"{s} {v / 1e3:.0f}k" for s, v in r.items() if v > 0), axis=1)
+    picks.to_csv(OUT / "selection_by_month.csv", header=["targets"])
+    with pd.option_context("display.width", 200, "display.max_columns", 30, "display.max_colwidth", 120):
+        print(tab)
+        print("\nselection by month:")
+        print(picks.to_string())
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["fetch", "earnings", "run"])
+    ap.add_argument("cmd", choices=["screen", "fetch", "earnings", "run"])
     ap.add_argument("--names", default=",".join(NAMES))
+    ap.add_argument("--from-screen", action="store_true", help="core names + data/fil/candidates.json")
+    ap.add_argument("--dynamic", action="store_true", help="run: core + screened names, month by month")
     a = ap.parse_args()
     names = [s.strip().upper() for s in a.names.split(",") if s.strip()]
-    return {"fetch": fetch, "earnings": earnings, "run": run}[a.cmd](names)
+    if a.from_screen:
+        names = sorted(set(names) | set(json.loads(CANDS.read_text())))
+    if a.cmd == "run" and a.dynamic:
+        return run_dynamic(names)
+    return {"screen": screen, "fetch": fetch, "earnings": earnings, "run": run}[a.cmd](names)
 
 
 if __name__ == "__main__":

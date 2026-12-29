@@ -21,3 +21,26 @@ and 8 % instead of 4 %, buying the same names outright on day one, and SPY.
 
 Limits: bars are trade prices, not quotes, so fills use a modelled half-spread; dividends on
 assigned shares are not counted; a put whose life spans a split is not sold.
+
+## Dynamic selection (`select.py`)
+
+Rebuilt every month end from data public then; acts from the next trading day.
+
+- **Core** (`TARGETS`, "the ones I like"): keeps its target while it passes the fundamentals
+  health check (growth, profit or improving margin, debt). Missing history (a recent listing)
+  is not held against a core name. Failing health: no new puts, shares sold.
+- **Dynamic** ("stocks to sell options on"): whole-universe names passing the full screen
+  (health, `in_model`, market cap >= $10 B, >= 25 % off the 52-week high) and the option check
+  (a ~0.25-delta 30-day put with implied vol >= 20-day realised vol, one contract fits the
+  slot), ranked by drawdown into `n_slots` slots. A name keeps its slot while it still passes
+  the screen; failing it means the shares are sold and the slot refilled.
+- Budget: `core_frac` of capital across core names by their weights, the rest equally across
+  the slots.
+
+```bash
+python -m research.fundamental_ls all                     # EDGAR panel, once (~1.5 h, ~3 GB)
+python -m research.fil.run_put_book screen                # -> data/fil/candidates.json
+python -m research.fil.run_put_book fetch --from-screen
+python -m research.fil.run_put_book earnings --from-screen
+python -m research.fil.run_put_book run --dynamic
+```
