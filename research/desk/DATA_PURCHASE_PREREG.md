@@ -144,6 +144,11 @@ bought selectively and paid for only from put premium.
   (contracts = remaining target ÷ (strike × 100), rounded down). Fill at the bid.
 - Cash rule: strike × 100 summed over all open puts never exceeds cash. If every put were
   assigned at once, the book would just own its target portfolio.
+- **Take profit at 50 %.** A put whose end-of-day ask is at or below half the premium it was
+  sold for is bought back at that ask. The name is then eligible again the next trading day,
+  on the same strike, expiry and earnings rules (so a put can be re-sold within the month).
+  Comparison: the same book holding every put to expiry, reported next to it; the decision
+  (D-B1) is taken on the 50 % rule, not on whichever looks better.
 - At expiry an in-the-money put is **assigned**: the shares are bought at the strike and kept.
   No puts are sold on a name once its holding reaches target. No calls are written on held
   shares.
@@ -256,3 +261,5 @@ and the cut is logged in §8 before any result is seen. No second month without 
   Comparison 2 now buys the same names outright; comparison 3 is the put book alone.
 - **2026-12-29, before any data was bought or seen.** Earnings rule added to §3.2 (user's
   decision): no short put is held through a report; expiries are chosen to end before it.
+- **2026-12-29, before any data was bought or seen.** 50 % take-profit on short puts added to
+  §3.2 (user's decision), with hold-to-expiry reported as a comparison only.
