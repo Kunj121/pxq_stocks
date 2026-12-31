@@ -12,6 +12,7 @@ years → paper trading → live.** Each one keeps its own capital and P&L.
 | **SP** (squeeze play) | Development, plan only | `SHORT_SQUEEZE.md` | Watchlist rules, profitability tiers, detection layers, size-scaled sweep floor, test plan | Borrow-fee pull, `research/squeeze/screen.py`, shadow watch, backtest |
 | **Sector rotation** (momentum + flow + news) | Development, baseline run | `SECTOR_ROTATION.md` | Monthly momentum baseline 2000–2026; price-shock trigger rejected | Shadow flow-by-theme log, news pull, H1–H4 backtest |
 | **Long-only stocks** | Idea | — | — | Write the rules down. The point-in-time EDGAR panel (`research/fundamental_ls`) can be reused |
+| **Pyramiding** (size up winners, cut losers; independent position checker) | Idea, plan only | `PYRAMIDING.md` | First check: intraday moves don't continue (5-min autocorrelation ≈ 0, 30-min −0.04), so price-only adds are rejected at minute horizons | Test continuation on our own lots; larger-sample check with flow and news conditions; separate droplet for the checker |
 
 ## Shared parts
 
